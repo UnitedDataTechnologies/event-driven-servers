@@ -1031,6 +1031,8 @@ void authen_init(void);
 #ifdef WITH_SSL
 void eap_authorize(tac_session * session);
 void eap_report_reject(tac_session * session, const char *reason);
+enum token eap_ttls_authorize(tac_session * session, const char * username,
+			      const char * password, char **resp, enum hint_enum * hint);
 #endif
 #ifdef WITH_CRYPTO
 int rad_add_mppe_key(tac_session * session, const u_char * key, size_t key_len, u_char attribute);
