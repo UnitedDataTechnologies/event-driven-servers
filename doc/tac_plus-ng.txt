@@ -2,7 +2,7 @@ TACACS+ NG
 
 Marc Huber
 
-   $Id: 2894bd76cfa01856a2dc8b128a0232181956733d $
+   $Id: 63898a818002d8054f1beddcf61410842541417c $
      __________________________________________________________
 
    Table of Contents
@@ -128,8 +128,20 @@ Marc Huber
               6.5.10. UDP, TCP, and TLS Transport Caveats
               6.5.11. Unsupported Features
 
-        6.6. RADIUS Logging
-        6.7. RADIUS Example Configurations
+        6.6. RADIUS EAP-TTLS/PAP
+
+              6.6.1. EAP-TTLSv0 Packet Format
+              6.6.2. AVP Format and Bounds
+              6.6.3. Inner PAP Authentication
+              6.6.4. Identity and verify-client Semantics
+              6.6.5. Keying Material and MS-MPPE
+              6.6.6. Deliberate Deviations from RFC 5281
+              6.6.7. TTLSv0 Cryptographic Binding and MITM Risk
+              6.6.8. MFA, MAVIS, and Authorization Limitations
+              6.6.9. UDP Worker Affinity and Broker
+
+        6.7. RADIUS Logging
+        6.8. RADIUS Example Configurations
 
    7. Debugging
 
@@ -3640,11 +3652,12 @@ tes
    forwards EAP-Message attributes in Access-Requests, the daemon
    runs the TLS handshake with the EAP peer, maps the peer
    certificate to a configured user, and returns EAP-Success or
-   EAP-Failure together with 802.1X keying material. EAP-TLS is
-   the only supported EAP method; EAP-MD5, EAP-PEAP, and EAP-TTLS
-   are not implemented, and EAP is never proxied or passed through
-   to an external EAP server. This feature requires a build with
-   OpenSSL support.
+   EAP-Failure together with 802.1X keying material. EAP-TLS and
+   EAP-TTLSv0 with inner PAP are supported; EAP-MD5, EAP-PEAP,
+   EAP-TTLSv1, and other EAP-TTLS inner methods are not
+   implemented, and EAP is never proxied or passed through to an
+   external EAP server. This feature requires a build with OpenSSL
+   support.
 
    A build configured with --with-ssl --without-crypto is
    accepted, but the MS-MPPE key attributes are compiled out:
@@ -3656,11 +3669,11 @@ tes
 
    EAP is enabled per realm with an eap block; the block is
    accepted at top level (the default realm) and inside realm
-   blocks. A realm inherits the EAP settings it does not set from
-   its parent realm, with one exception: a realm with its own eap
-   block does not inherit verify-client or eap-identity-source,
-   and uses the defaults (verify-client = yes, eap-identity-source
-   = cert-cn) unless its block sets them. A lab-only parent block
+   blocks. A realm without its own eap block inherits the EAP
+   settings of its parent. A realm with its own eap block does not
+   inherit the method, inner method, verify-client, or
+   eap-identity-source from its parent; it uses the method
+   defaults unless its block sets them. A lab-only parent block
    therefore cannot weaken a child realm that has its own EAP
    configuration. A child realm disables EAP inherited from its
    parent with eap = no.
@@ -3814,19 +3827,26 @@ server: EAP-Success
         max-sessions = 4096
     }
 
-     * eap-method: tls is the only accepted value; other method
-       names are a parse error.
-     * cert-file: the EAP-TLS server certificate chain (PEM),
+     * eap-method: tls (default) or ttls; other method names are a
+       parse error.
+     * eap-inner-method: pap for eap-method = ttls; it is a parse
+       error for EAP-TLS and any other value is rejected. PAP is
+       the only inner method in this phase.
+     * cert-file: the EAP server certificate chain (PEM),
        required. key-file defaults to the same path when it is not
        set.
      * ca-file: the CA bundle used to verify the peer certificate,
        required when verify-client = yes.
      * passphrase: optional passphrase for an encrypted private
        key.
-     * verify-client: yes by default. no is allowed only together
+     * verify-client: yes by default for EAP-TLS; no by default
+       for EAP-TTLS/PAP, because the inner PAP exchange is the
+       user credential. For EAP-TLS, no is allowed only together
        with eap-identity-source = eap-identity, and is lab-only.
-     * eap-identity-source: cert-cn (default), cert-san, or
-       eap-identity. Certificate identities are lowercased before
+       For EAP-TTLS, yes requires ca-file and a peer certificate.
+     * eap-identity-source: for EAP-TLS, cert-cn (default),
+       cert-san, or eap-identity; for EAP-TTLS, inner-identity
+       (required). Certificate identities are lowercased before
        the user lookup. cert-cn uses the first CN when the subject
        contains several. cert-san considers only DNS
        subjectAltNames (an email or UPN SAN is ignored) and falls
@@ -3838,11 +3858,11 @@ server: EAP-Success
        least 1 second; the usual s, m, h, and d suffixes are
        accepted. Explicit zero or negative values are parse
        errors.
-     * max-message: hard cap for EAP-TLS reassembly in bytes,
-       65535 by default. The valid range is 4 through 65535,
-       because the EAP Length field is 16-bit and the code needs
-       room for the EAP-TLS header; explicit values outside that
-       range are parse errors.
+     * max-message: hard cap for EAP reassembly in bytes, 65535 by
+       default. The valid range is 4 through 65535, because the
+       EAP Length field is 16-bit and the code needs room for the
+       EAP header; explicit values outside that range are parse
+       errors.
      * max-sessions: maximum number of concurrent EAP sessions per
        realm and per worker, 4096 by default. When the cap is
        reached, a session that has expired or has been idle for at
@@ -3882,13 +3902,13 @@ server: EAP-Success
    extension, so the server checks the extension explicitly after
    the handshake: a missing EKU, or an EKU that does not include
    clientAuth, is rejected with EAP-Failure in an Access-Reject
-   and never produces EAP-Success. Use a dedicated EAP-TLS server
+   and never produces EAP-Success. Use a dedicated EAP server
    certificate and key rather than sharing the key with HTTPS or
    other services (RFC 5216 5.1).
 
-   Certificate-derived identities are converted to lower case
-   (ASCII bytes) before the user lookup. Define the corresponding
-   user names in lower case; there is no
+   For EAP-TLS, certificate-derived identities are converted to
+   lower case (ASCII bytes) before the user lookup. Define the
+   corresponding user names in lower case; there is no
    exact-match-then-lowercase fallback, because two lookup paths
    would create ambiguity. Embedded NUL bytes, empty identities,
    and identities longer than 255 bytes are rejected. With
@@ -3900,15 +3920,20 @@ server: EAP-Success
    or other non-DNS SAN does not count, so a certificate whose
    only SAN is an email address falls back to the CN. The CN is
    converted to UTF-8 before these checks, whatever its ASN.1
-   string type; only ASCII letters are lowercased.
+   string type; only ASCII letters are lowercased. For EAP-TTLS,
+   the identity comes from the inner PAP User-Name
+   (eap-identity-source = inner-identity); certificate checks
+   still apply when verify-client = yes.
 
    verify-client = no is only allowed with eap-identity-source =
-   eap-identity, and any other combination is a parse error. In
-   that mode the identity comes from the unauthenticated
+   eap-identity for EAP-TLS, and any other combination is a parse
+   error. In that mode the identity comes from the unauthenticated
    EAP-Response/Identity, so it must never be used for access
    control in a deployment that verifies certificates. A warning
    is logged at startup and for every authentication in that mode;
-   it exists for lab testing only.
+   it exists for lab testing only. EAP-TTLS/PAP is different:
+   verify-client = no is the normal mode because the inner PAP
+   exchange authenticates the user; see the EAP-TTLS/PAP section.
      __________________________________________________________
 
 6.5.6. EAP-Message, State, and Message-Authenticator
@@ -3949,12 +3974,12 @@ server: EAP-Success
 
 6.5.7. Authorization, MFA, and Accounting Behavior
 
-   After the handshake completes, the certificate identity is
-   mapped to a user and the request runs through the same host
-   ACL, ruleset, user expiry, and profile evaluation as the
-   password-based RADIUS path. A successful Access-Accept carries
-   User-Name (1) with the certificate identity in lower case, as
-   RFC 2865 5.1 recommends; Access-Reject does not carry
+   For EAP-TLS, after the handshake completes the certificate
+   identity is mapped to a user and the request runs through the
+   same host ACL, ruleset, user expiry, and profile evaluation as
+   the password-based RADIUS path. A successful Access-Accept
+   carries User-Name (1) with the certificate identity in lower
+   case, as RFC 2865 5.1 recommends; Access-Reject does not carry
    User-Name. Profile scripts can add RADIUS attributes to the
    Access-Accept, including Cisco-AVPair values. EAP-TLS
    authorization uses local user lookup only: it does not run
@@ -3976,10 +4001,11 @@ server: EAP-Success
    certificate identity with no matching user is rejected with
    EAP-Failure and logged as an unknown user.
 
-   MFA cannot be challenged inside EAP-TLS in this phase. If the
-   selected host or user requires MFA, EAP authentication is
-   rejected with EAP-Failure rather than silently bypassing the
-   second factor. There is no option to disable this check.
+   MFA cannot be challenged inside EAP-TLS or EAP-TTLS in this
+   phase. If the selected host or user requires MFA, EAP
+   authentication is rejected with EAP-Failure rather than
+   silently bypassing the second factor. There is no option to
+   disable this check.
 
    The EAP path bypasses the RADIUS DACL check and the DNS
    reverse-mapping logic used by the password-based path.
@@ -3994,20 +4020,21 @@ server: EAP-Success
    RADIUS packets are limited to 4096 bytes, of which 20 bytes are
    the header, leaving at most 4076 bytes of attributes; the reply
    builder reserves 18 bytes for the Message-Authenticator. Server
-   TLS output is split into EAP-TLS fragments so that each
-   EAP-Request is at most 1024 bytes, counting the EAP header,
-   type, flags and, on the first fragment, the TLS Message Length.
-   EAPOL frames are not fragmented, so an EAP-Request must fit the
-   link between the NAS and the peer (RFC 3579 2.4). A Framed-MTU
-   attribute (RFC 2865 5.12) in any Access-Request of the
-   conversation lowers this limit, including one in the initial
-   Access-Request (EAP-Start, EAP-Response/Identity, or
-   EAP-Response/Nak): the server keeps the lowest value seen, so a
-   later value cannot raise it. Values of 1024 or more do not
-   raise the 1024-byte default, and values below 64 are ignored.
-   There is no configuration directive to change the limit. Each
-   fragment is sent as an Access-Challenge with State. A RADIUS
-   EAP-Message value is split into chunks of at most 253 bytes.
+   TLS output is split into EAP-TLS/EAP-TTLS fragments so that
+   each EAP-Request is at most 1024 bytes, counting the EAP
+   header, type, flags (and the EAP-TTLS version byte), and, on
+   the first fragment, the TLS Message Length. EAPOL frames are
+   not fragmented, so an EAP-Request must fit the link between the
+   NAS and the peer (RFC 3579 2.4). A Framed-MTU attribute (RFC
+   2865 5.12) in any Access-Request of the conversation lowers
+   this limit, including one in the initial Access-Request
+   (EAP-Start, EAP-Response/Identity, or EAP-Response/Nak): the
+   server keeps the lowest value seen, so a later value cannot
+   raise it. Values of 1024 or more do not raise the 1024-byte
+   default, and values below 64 are ignored. There is no
+   configuration directive to change the limit. Each fragment is
+   sent as an Access-Challenge with State. A RADIUS EAP-Message
+   value is split into chunks of at most 253 bytes.
 
    Client-to-server reassembly is bounded by max-message. The
    first fragment may announce the total TLS message length with
@@ -4104,16 +4131,263 @@ server: EAP-Success
 
 6.5.11. Unsupported Features
 
-   EAP-MD5, EAP-PEAP, and EAP-TTLS are not implemented, nor is
-   RADIUS proxy or pass-through of EAP to an external server.
-   EAP-TLS 1.3 and RFC 9190 key derivation are a follow-up. EAP
-   privacy and fast reconnect are out of scope, as are CRL and
-   OCSP certificate revocation checks. TACACS+ has no standard EAP
-   extension (RFC 8907 does not define one), so EAP is
-   RADIUS-only.
+   EAP-MD5, EAP-PEAP, EAP-TTLSv1, and EAP-TTLS inner methods other
+   than PAP are not implemented, nor is RADIUS proxy or
+   pass-through of EAP to an external server. EAP-TLS 1.3 and RFC
+   9190 key derivation are a follow-up. EAP privacy and fast
+   reconnect are out of scope, as are CRL and OCSP certificate
+   revocation checks. TACACS+ has no standard EAP extension (RFC
+   8907 does not define one), so EAP is RADIUS-only.
      __________________________________________________________
 
-6.6. RADIUS Logging
+6.6. RADIUS EAP-TTLS/PAP
+
+   tac_plus-ng can terminate EAP-TTLSv0 (RFC 5281) with inner PAP
+   for RADIUS clients. The NAS forwards EAP-Message attributes in
+   Access-Requests, the daemon runs the TLS handshake with the EAP
+   peer, reads the tunneled User-Name and User-Password AVPs,
+   authenticates the inner identity through the local password
+   path, and returns EAP-Success or EAP-Failure with 802.1X keying
+   material. EAP is never proxied to an external EAP server. This
+   feature requires a build with OpenSSL support.
+
+   EAP-TTLS is enabled per realm with the same eap block as
+   EAP-TLS. The required combination is eap-method = ttls,
+   eap-inner-method = pap, and eap-identity-source =
+   inner-identity; PAP is the only inner method in this phase.
+   cert-file and key-file are always required. ca-file is required
+   only with verify-client = yes; the default for TTLS/PAP is
+   verify-client = no, because the inner PAP exchange is the user
+   credential and no client certificate is checked.
+NAS:    EAP-Request/Identity
+peer:   EAP-Response/Identity (typically "anonymous")
+NAS:    EAP-Request/EAP-TTLS Start (S bit set, Version 0)
+peer:   ClientHello
+server: TLS server flight
+peer:   TLS client flight
+server: ChangeCipherSpec/Finished
+peer:   empty EAP-Response/EAP-TTLS
+NAS:    empty EAP-Request/EAP-TTLS (phase 2 start)
+peer:   EAP-Response/EAP-TTLS carrying User-Name/User-Password AVPs
+NAS:    EAP-Success or EAP-Failure
+     __________________________________________________________
+
+6.6.1. EAP-TTLSv0 Packet Format
+
+   EAP-TTLS uses EAP type 21. After the four-octet EAP header the
+   packet carries a Flags octet, a Version octet, an optional
+   four-octet TLS Message Length, and then TLS data. The L bit
+   (0x80) marks the first fragment of a fragmented TLS message and
+   carries the TLS Message Length before the TLS data; the
+   announced length must be at least 1 and at most max-message.
+   The M bit (0x40) is set on all but the last fragment; the peer
+   acknowledges each M fragment with an empty
+   EAP-Response/EAP-TTLS and the server sends the next fragment
+   only after that ACK. The S bit (0x20) appears only in the
+   EAP-Request/EAP-TTLS Start packet; an EAP-Response with S set
+   is rejected. Reserved flag bits are zero on send and ignored on
+   receive.
+
+   The Version octet must be 0 (TTLSv0). The server offers Version
+   0 in the Start request; a client response with any other
+   version is answered with EAP-Failure. There is no TTLSv1
+   negotiation in this phase. The EAP Identifier is incremented
+   for every server request and echoed by the peer; a
+   retransmitted Access-Request or fragment ACK keeps its
+   Identifier and receives the cached reply without advancing the
+   state machine.
+
+   The final empty EAP-Response/EAP-TTLS that acknowledges the
+   server's last TLS flight moves the conversation into phase 2.
+   The server then sends an empty EAP-Request/EAP-TTLS (no AVPs,
+   Version 0) and waits for the client's tunneled AVPs. An empty
+   phase-2 response without M set fails the conversation; a
+   phase-2 fragment with M set is acknowledged before its AVPs are
+   parsed.
+     __________________________________________________________
+
+6.6.2. AVP Format and Bounds
+
+   An AVP inside the TLS tunnel is a four-octet Code, a one-octet
+   Flags field, a three-octet Length, an optional four-octet
+   Vendor-ID when the V bit (0x80) is set, the data, and zero
+   padding to a four-octet boundary. The Length includes the
+   eight-octet header (twelve with a Vendor-ID) but excludes the
+   padding. The M bit (0x40) marks an AVP that the receiver must
+   understand; reserved flag bits are ignored. User-Name is code 1
+   and User-Password is code 2.
+
+   The parser rejects a truncated AVP or Vendor-ID header, a
+   Length below the header size, a Length beyond the received
+   buffer or over max-message, impossible padding, and RADIUS
+   attribute 26 (Vendor-Specific) used as an AVP code. An unknown
+   AVP with M set fails the negotiation with EAP-Failure; an
+   unknown AVP with M clear is ignored. The decrypted AVP stream
+   is byte-oriented: it may be split across TLS records and
+   EAP-TTLS packets, so a trailing incomplete AVP waits for more
+   data. If the conversation is abandoned instead of completed,
+   the server fails closed.
+     __________________________________________________________
+
+6.6.3. Inner PAP Authentication
+
+   PAP requires both a User-Name and a User-Password AVP; the
+   first AVP of each code is used and their order is irrelevant.
+   The User-Name must be non-empty, at most 255 octets, and free
+   of embedded NUL bytes. The User-Password is cleartext inside
+   the TLS tunnel; RFC 2865 5.2 permits NUL padding to a multiple
+   of 16 octets, so trailing NULs are stripped before
+   verification. After stripping, the password must be non-empty,
+   at most 128 octets, and free of embedded NUL bytes. Empty names
+   or passwords, embedded NULs, and overlong values fail with
+   EAP-Failure. Password bytes are never logged, and the password
+   and AVP buffers are cleansed after use.
+
+   The inner credentials are verified through the existing local
+   PAP path: host ACL, ruleset, user lookup, password check, and
+   profile evaluation. A wrong password, unknown user, profile
+   deny, explicit login = deny or login = error, MFA-required
+   user, and MAVIS-only login credential all end in EAP-Failure. A
+   successful profile may add RADIUS attributes to the
+   Access-Accept, which also carries the MS-MPPE keying
+   attributes. EAP-Failure replies carry no profile attributes and
+   no keys.
+     __________________________________________________________
+
+6.6.4. Identity and verify-client Semantics
+
+   The outer EAP-Response/Identity is unauthenticated and
+   typically contains an anonymous value such as anonymous or
+   anonymous@realm. It is ignored for authorization. The inner
+   User-Name AVP is authoritative: it becomes the session user
+   name and selects the configured user. An outer identity that
+   names a valid user must not mask an unknown or denied inner
+   identity.
+
+   With the default verify-client = no, the server does not
+   request or verify a client certificate, and ca-file is not
+   needed. With verify-client = yes, ca-file is required and the
+   peer must present a certificate that chains to it; the
+   certificate protects the tunnel but does not replace inner PAP.
+   The inner User-Name still selects the authorized user, and
+   certificate-derived identities are not used for TTLS
+   authorization.
+     __________________________________________________________
+
+6.6.5. Keying Material and MS-MPPE
+
+   After the TLS handshake completes, 128 octets of keying
+   material are exported with SSL_export_keying_material() using
+   the RFC 5281 label ttls keying material (20 octets) and an
+   empty context. The MSK is bytes 0 through 63 and the EMSK is
+   bytes 64 through 127. MS-MPPE-Recv-Key is MSK[0..31] and
+   MS-MPPE-Send-Key is MSK[32..63]; both are 32-octet values
+   encrypted per RFC 2548 2.4.2 with the RADIUS shared secret and
+   the current Request Authenticator. MS-MPPE-Encryption-Policy
+   defaults to 1 and MS-MPPE-Encryption-Types to 6. An
+   Access-Accept retransmission re-encrypts the retained MSK
+   halves with the new Request Authenticator instead of replaying
+   cached ciphertext. MSK and EMSK values are never logged and are
+   zeroed before the session is freed. Without a RADIUS secret no
+   keys are requested; a successful authentication that cannot add
+   the keys fails closed.
+     __________________________________________________________
+
+6.6.6. Deliberate Deviations from RFC 5281
+
+   This implementation does not claim full RFC 5281 conformance.
+   The deliberate deviations are:
+
+     * TLS 1.2 is the only protocol version enabled. RFC 5281
+       permits TLS 1.0 and 1.1, but those are deprecated by RFC
+       8996; TLS 1.3 and RFC 9190 key derivation are a follow-up.
+     * PAP is the only inner authentication method. Inner CHAP,
+       MS-CHAP, MS-CHAPv2, EAP, and other tunneled methods are not
+       implemented, and TTLSv1 is not negotiated; a Version other
+       than 0 is rejected.
+     * No TLS compression is negotiated. TLS session resumption,
+       session tickets, renegotiation, and fast reconnect are
+       disabled, so the server flight is deterministic.
+     * Certificate revocation checking (CRL or OCSP) is out of
+       scope. A certificate is accepted when it chains to ca-file
+       and passes the clientAuth purpose check.
+     * Only the standard User-Name and User-Password AVPs are
+       interpreted. Unknown optional AVPs are ignored; unknown
+       mandatory AVPs fail. Vendor-specific AVPs do not select an
+       authorization backend.
+     * EAP is terminated locally. There is no RADIUS proxy or
+       pass-through to an external EAP server.
+     __________________________________________________________
+
+6.6.7. TTLSv0 Cryptographic Binding and MITM Risk
+
+   TTLSv0 has no cryptographic binding between the TLS tunnel and
+   the outer EAP conversation (RFC 5281 5.2 and 5.3; TTLSv1 adds
+   channel binding). A man-in-the-middle can exploit this "TLS
+   tunneling" weakness: a rogue authenticator terminates the
+   victim's outer EAP-TTLS with its own certificate, opens a
+   second EAP-TTLS tunnel to the real server, and relays the inner
+   PAP exchange. Because TTLSv0 does not bind the tunnel keys to
+   the outer conversation, the real server cannot detect the
+   relay, and the attacker can observe or relay the cleartext PAP
+   credentials. The peer's validation of the rogue certificate
+   limits the attack only when the rogue cannot present a
+   certificate the peer trusts; it does not add the missing
+   binding.
+
+   Deploy TTLSv0 only where the layer-2 path to the authenticator
+   is trusted, or terminate EAP on infrastructure you control.
+   verify-client = yes authenticates the peer but does not fix the
+   missing outer binding. EAP-TLS or TTLSv1 should be preferred
+   where the threat model includes a hostile or compromised
+   authenticator. The TLS 1.2 pin prevents a downgrade to TLS 1.0
+   or 1.1 but does not provide cryptographic binding.
+     __________________________________________________________
+
+6.6.8. MFA, MAVIS, and Authorization Limitations
+
+   MFA cannot be challenged inside EAP-TTLS in this phase. If the
+   selected host or user requires MFA, EAP authentication is
+   rejected with EAP-Failure rather than silently bypassing the
+   second factor; there is no option to disable this check. Inner
+   PAP uses local user lookup only: MAVIS authentication and MAVIS
+   prefetch are not run, and a user whose login credential is
+   MAVIS (password login = mavis) is rejected because MAVIS cannot
+   be challenged inside the tunnel. Explicit login = deny and
+   login = error credentials are also rejected with EAP-Failure.
+
+   As with EAP-TLS, the EAP-TTLS path bypasses the RADIUS DACL
+   check and the DNS reverse-mapping logic used by the
+   password-based path. Downloadable ACLs, CoA, and scripts that
+   depend on nac_dns_name therefore see different behavior for
+   EAP-TTLS requests.
+     __________________________________________________________
+
+6.6.9. UDP Worker Affinity and Broker
+
+   EAP-TTLS state is local to the worker handling the flow. For
+   RADIUS/UDP, spawnd receives the datagram, creates a connected
+   DGRAM socket bound to the listener address/port and connected
+   to the NAS source address/port, and passes that socket to a
+   worker. The kernel delivers the flow to that connected socket,
+   so all packets of an EAP-TTLS conversation stay on the worker
+   that owns the flow. Multi-worker UDP EAP-TTLS therefore works
+   without single process = yes, sticky cache period, or a broker.
+   single process = yes remains a test-only mode. RADIUS/TCP and
+   RADIUS/TLS have natural connection affinity; EAP over DTLS uses
+   the same per-source connected-socket affinity. EAP state is per
+   worker: if the worker handling the flow dies or is retired, the
+   state is lost and the NAS must restart the EAP conversation.
+   There is no cross-worker EAP state and no broker-socket keyword
+   in this phase. A SIGHUP restarts the daemon process, so
+   in-flight EAP-TTLS state is lost.
+
+   The configured max-sessions limit applies per realm and per
+   worker. EAP sessions are not tac_session objects and are not
+   counted in users_cur.
+     __________________________________________________________
+
+6.7. RADIUS Logging
 
    TACACS+ and RADIUS share the connection log. Dedicated RADIUS
    logs for authentication and acounting can be enabled:
@@ -4135,7 +4409,7 @@ server: EAP-Success
         connection log = connlog
      __________________________________________________________
 
-6.7. RADIUS Example Configurations
+6.8. RADIUS Example Configurations
 
    Sample configurations are available in the tac_plus-ng/samples/
    directory.
