@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
+#
+# udt-mavis: the private MAVIS runtime (libmavis, native modules, helpers).
+# Built by packaging/nfpm/build.sh; VERSION, RELEASE, ARCH, and STAGE are
+# supplied by that script.
+name: udt-mavis
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+release: ${RELEASE}.el9
+section: default
+priority: optional
+maintainer: UDT Packaging <support@udtonline.com>
+vendor: United Data Technologies
+homepage: https://github.com/UnitedDataTechnologies/event-driven-servers
+license: LicenseRef-Marc-Huber AND LicenseRef-Bundled-Notices
+description: |
+  The shared MAVIS library, native modules, and PAM and LDAP helpers used
+  by the UDT TACACS+ NG daemon.
+
+depends:
+  - libssl.so.3()(64bit)
+  - libcrypt.so.2()(64bit)
+  - libpcre2-8.so.0()(64bit)
+  - libcares.so.2()(64bit)
+  - libpam.so.0()(64bit)
+  - libldap.so.2()(64bit)
+  - liblber.so.2()(64bit)
+  - libc.so.6()(64bit)
+
+provides:
+  - libmavis.so.0()(64bit)
+
+contents:
+  - src: usr/local/bin/pammavis
+    dst: /usr/local/bin/pammavis
+    file_info:
+      mode: 0755
+  - src: usr/local/bin/pammavis-mt
+    dst: /usr/local/bin/pammavis-mt
+    file_info:
+      mode: 0755
+  - src: usr/local/bin/ldapmavis-mt
+    dst: /usr/local/bin/ldapmavis-mt
+    file_info:
+      mode: 0755
+  - dst: /usr/lib64/udt-tac_plus-ng
+    type: dir
+    file_info:
+      mode: 0755
+  # libmavis.so -> libmavis.so.0 -> libmavis.so.0.N; the glob keeps the
+  # symlinks and the versioned file together.
+  - src: usr/lib64/udt-tac_plus-ng/libmavis.so*
+    dst: /usr/lib64/udt-tac_plus-ng/
+  - dst: /usr/lib64/udt-tac_plus-ng/mavis
+    type: dir
+    file_info:
+      mode: 0755
+  - src: usr/lib64/udt-tac_plus-ng/mavis/libmavis_*.so
+    dst: /usr/lib64/udt-tac_plus-ng/mavis/
+    file_info:
+      mode: 0755
+  - src: usr/share/licenses/udt-mavis/LICENSE
+    dst: /usr/share/licenses/udt-mavis/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+
+rpm:
+  summary: Private MAVIS runtime for UDT TACACS+ NG
+  group: Applications/System
+  packager: UDT Packaging <support@udtonline.com>
+  buildhost: udt-build
+  compression: gzip
