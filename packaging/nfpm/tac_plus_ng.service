@@ -1,0 +1,12 @@
+[Unit]
+Description=UDT TACACS+ NG Service
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tac_plus-ng -f /etc/tacacs/tac_plus-ng.cfg
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -3,6 +3,7 @@ RCS
 *,v
 .DS_Store
 build
+dist
 mavis/token.h
 mavis/token.c
 __pycache__
