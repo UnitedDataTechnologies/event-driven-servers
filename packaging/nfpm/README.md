@@ -63,6 +63,11 @@ podman run --rm -v "$PWD:/src" -w /src oraclelinux:9 \
     packaging/nfpm/build.sh --install-deps
 ```
 
+To package a different checkout, pass `--src <path>`: the script exports that
+checkout's `HEAD` and still uses the nfpm configs in this repository. The CI
+workflow does this to package a `workflow_dispatch` ref while taking the
+packaging scripts from the ref that contains the workflow.
+
 Outputs land in `dist/`:
 
 ```

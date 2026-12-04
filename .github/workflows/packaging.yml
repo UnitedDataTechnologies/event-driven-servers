@@ -10,6 +10,8 @@ name: packaging
 on:
   push:
     branches: [master]
+    paths-ignore:
+      - LAST_COMMIT
   pull_request:
     paths:
       - "packaging/**"
@@ -45,10 +47,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Check out source
+      # The packaging scripts and nfpm configs come from the ref that contains
+      # this workflow, so any other ref can be packaged with workflow_dispatch.
+      - name: Check out packaging scripts
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref }}
+
+      - name: Check out source to package
         uses: actions/checkout@v5
         with:
           ref: ${{ inputs.ref || github.ref }}
+          path: source
 
       - name: Compute package version
         id: version
@@ -69,8 +79,8 @@ jobs:
           {
             echo "version=$version"
             echo "release=$release"
-            echo "commit=$(git rev-parse HEAD)"
-            echo "epoch=$(git show -s --format=%ct HEAD)"
+            echo "commit=$(git -C source rev-parse HEAD)"
+            echo "epoch=$(git -C source show -s --format=%ct HEAD)"
           } >> "$GITHUB_OUTPUT"
 
       - name: Build RPMs in Oracle Linux 9
@@ -79,14 +89,15 @@ jobs:
           RELEASE: ${{ steps.version.outputs.release }}
           COMMIT: ${{ steps.version.outputs.commit }}
           SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
+          REF: ${{ inputs.ref || github.ref }}
         run: |
           docker run --rm \
             --volume "$PWD:/src" \
             --workdir /src \
             --env VERSION --env RELEASE --env COMMIT --env SOURCE_DATE_EPOCH \
-            --env NFPM_VERSION \
+            --env REF --env NFPM_VERSION \
             "$OL9_IMAGE" \
-            packaging/nfpm/build.sh --install-deps
+            packaging/nfpm/build.sh --install-deps --src source
 
       - name: Verify install in a clean Oracle Linux 9
         run: |
