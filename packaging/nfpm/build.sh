@@ -24,13 +24,30 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../.." && pwd)
 
 install_deps=0
-for arg in "$@"; do
-    case "$arg" in
-        --install-deps) install_deps=1 ;;
-        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
-        *) printf 'unknown argument: %s\n' "$arg" >&2; exit 2 ;;
+src_repo=
+while (( $# )); do
+    case "$1" in
+        --install-deps) install_deps=1; shift ;;
+        --src)
+            src_repo=${2:?--src needs a directory}
+            shift 2
+            ;;
+        --src=*)
+            src_repo=${1#--src=}
+            shift
+            ;;
+        -h|--help)
+            sed -n '2,23p' "$0"
+            exit 0
+            ;;
+        *)
+            printf 'unknown argument: %s\n' "$1" >&2
+            exit 2
+            ;;
     esac
 done
+src_repo=${src_repo:-$repo}
+src_repo=$(cd -- "$src_repo" && pwd)
 
 if (( install_deps )); then
     dnf install -y -q dnf-plugins-core
@@ -83,7 +100,7 @@ export STAGE="$out/stage"
 rm -rf "$out/src" "$STAGE"
 mkdir -p "$out/src"
 
-git_cmd=(git -c safe.directory='*' -C "$repo")
+git_cmd=(git -c safe.directory='*' -C "$src_repo")
 if "${git_cmd[@]}" rev-parse --git-dir >/dev/null 2>&1; then
     commit=${COMMIT:-$("${git_cmd[@]}" rev-parse HEAD)}
     "${git_cmd[@]}" archive --format=tar.gz \
@@ -92,7 +109,7 @@ if "${git_cmd[@]}" rev-parse --git-dir >/dev/null 2>&1; then
     "${git_cmd[@]}" archive --format=tar HEAD | tar -x -C "$out/src"
 else
     commit=${COMMIT:-unknown}
-    tar -C "$repo" --exclude=.git --exclude=build --exclude=dist --exclude=temp --exclude=.hermes -cf - . \
+    tar -C "$src_repo" --exclude=.git --exclude=build --exclude=dist --exclude=temp --exclude=.hermes -cf - . \
         | tar -x -C "$out/src"
     tar -C "$out/src" --transform "s,^\./,udt-tac_plus-ng-$version/," -czf "$out/udt-tac_plus-ng-$version.tar.gz" .
 fi
@@ -167,6 +184,7 @@ if [[ -f tac_plus-ng/sample/tac_plus-ng-eap-ttls.cfg ]]; then
         "$STAGE/usr/share/doc/udt-tac_plus-ng/tac_plus-ng-eap-ttls.cfg.example"
 fi
 install -pm 0644 LICENSE "$STAGE/usr/share/licenses/udt-tac_plus-ng/LICENSE"
+install -Dpm 0644 LICENSE "$STAGE/usr/share/licenses/udt-mavis/LICENSE"
 
 # ---- verify the staged tree ------------------------------------------------
 
@@ -248,9 +266,9 @@ rpm -qpR "$tacrpm" | grep -qF "udt-mavis = $version-$release.el9" \
     printf 'release=%s.el9\n' "$release"
     printf 'arch=%s\n' "$arch"
     printf 'commit=%s\n' "$commit"
-    printf 'ref=%s\n' "${GITHUB_REF:-unknown}"
+    printf 'ref=%s\n' "${REF:-${GITHUB_REF:-unknown}}"
     printf 'source_date_epoch=%s\n' "${SOURCE_DATE_EPOCH:-unknown}"
-    printf 'nfpm=%s\n' "$("$nfpm" --version)"
+    printf 'nfpm=%s\n' "$("$nfpm" --version | sed -n 's/^GitVersion:[[:space:]]*//p')"
 } > "$out/build-info.txt"
 
 printf '\nBuilt packages in %s:\n' "$out"
