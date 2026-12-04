@@ -48,9 +48,9 @@ import time
 import unittest
 from unittest import mock
 
-from tactest import LINUX, SUPPRESSIONS, Closed, DaemonTestCase, ProtocolError, detect, sanitizers
+from tactest import LINUX, SUPPRESSIONS, Closed, DaemonTestCase, ProtocolError, config, detect, sanitizers, tls
 from tactest import daemon
-from tactest.daemon import proc_stat
+from tactest.daemon import Daemon, features_from_output, proc_stat
 
 POLICY = """
 	device single {
@@ -396,6 +396,149 @@ class ListenerPorts(DaemonTestCase):
         udp = [d.udp_port] + [d.ports[n] for n in ("u1", "u2")]
         self.assertEqual(len(set(tcp)), len(tcp), tcp)
         self.assertEqual(len(set(udp)), len(udp), udp)
+
+
+class HarnessScans(unittest.TestCase):
+    """The harness reads directives and features from text, not from comments."""
+
+    def test_commented_out_single_process_is_ignored(self):
+        cases = [
+            ("# single process = yes", False),
+            ("\t#single process = yes", False),
+            ("\t# single process = yes\n\tlisten { port = 49 }", False),
+            ("\t# single process = yes\n\t# single process = yes", False),
+            ("\tsingle process = yes", True),
+            ("single process=yes", True),
+            ("\t# single process = yes\n\tsingle process = yes", True),
+        ]
+        for spawnd, expected in cases:
+            with self.subTest(spawnd=spawnd):
+                d = Daemon(spawnd=spawnd)
+                self.addCleanup(d.remove)
+                self.assertIs(d.single_process, expected)
+
+    def test_single_process_in_custom_template(self):
+        """The flag is scanned from the rendered config, so a template counts too."""
+        cases = [
+            (config.BASE.replace("$spawnd", "$spawnd\n\tsingle process = yes"), True),
+            (config.BASE.replace("$spawnd", "$spawnd\n\t# single process = yes"), False),
+            (config.BASE, False),
+        ]
+        for template, expected in cases:
+            with self.subTest(expected=expected):
+                d = Daemon(template=template)
+                self.addCleanup(d.remove)
+                d.port = daemon.free_port(d.address)  # start() assigns the ports before write_config()
+                self.assertIs(d.single_process, expected)
+
+    def test_libressl_counts_as_openssl(self):
+        for out, expected in (
+                ("tac_plus-ng version x/PCRE2/ARES 1.27.0/OpenSSL 3.0.13",
+                 {"pcre2", "openssl", "ares"}),
+                ("tac_plus-ng version x/PCRE2/LibreSSL 3.3.6", {"pcre2", "openssl"}),
+                ("tac_plus-ng version x", set())):
+            with self.subTest(out=out):
+                self.assertEqual(features_from_output(out), expected)
+
+
+def eku_from_x509_text(text):
+    """The value of the "X509v3 Extended Key Usage" section of "openssl x509 -text", or "".
+
+    OpenSSL and LibreSSL print an extension as a header line followed by
+    its value on more-indented lines, so the section ends at the next
+    header or at a line indented no deeper. The value text can also occur
+    in another extension: read the section, not the whole dump.
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().startswith("X509v3 Extended Key Usage:"):
+            indent = len(line) - len(line.lstrip())
+            values = []
+            for value in lines[i + 1:]:
+                if not value.strip():
+                    continue
+                if len(value) - len(value.lstrip()) <= indent:
+                    break
+                values.append(value.strip())
+            # OpenSSL puts several values on one line; LibreSSL puts each on its own line.
+            return ", ".join(values)
+    return ""
+
+
+class EkuSection(unittest.TestCase):
+    """eku_from_x509_text() reads the section of the -text output of OpenSSL and LibreSSL."""
+
+    def test_eku_sections(self):
+        cases = [
+            # OpenSSL 3.0: one value, then the next extension
+            ("OpenSSL", "        X509v3 extensions:\n"
+                        "            X509v3 Basic Constraints: \n"
+                        "                CA:FALSE\n"
+                        "            X509v3 Extended Key Usage: \n"
+                        "                TLS Web Client Authentication\n"
+                        "            X509v3 Authority Key Identifier: \n"
+                        "                AA:BB:CC\n",
+             "TLS Web Client Authentication"),
+            # LibreSSL: no trailing space after the colon, the same indented value
+            ("LibreSSL", "        X509v3 extensions:\n"
+                         "            X509v3 Key Usage: \n"
+                         "                Digital Signature\n"
+                         "            X509v3 Extended Key Usage:\n"
+                         "                TLS Web Server Authentication\n",
+             "TLS Web Server Authentication"),
+            # LibreSSL prints several values on separate lines
+            ("LibreSSL two values", "            X509v3 Extended Key Usage:\n"
+                                    "                TLS Web Server Authentication\n"
+                                    "                TLS Web Client Authentication\n",
+             "TLS Web Server Authentication, TLS Web Client Authentication"),
+            # two values on one line, as both print them
+            ("two values", "            X509v3 Extended Key Usage: \n"
+                           "                TLS Web Server Authentication, TLS Web Client Authentication\n",
+             "TLS Web Server Authentication, TLS Web Client Authentication"),
+            # the value in another extension must not count
+            ("decoy elsewhere", "            X509v3 Subject Alternative Name: \n"
+                                "                DNS:TLS Web Server Authentication.example\n"
+                                "            X509v3 Extended Key Usage: \n"
+                                "                TLS Web Client Authentication\n",
+             "TLS Web Client Authentication"),
+            # no section: an empty result, also with the value elsewhere
+            ("no section", "            X509v3 Basic Constraints: \n"
+                           "                CA:FALSE\n"
+                           "            1.2.3.4: \n"
+                           "                TLS Web Server Authentication\n",
+             ""),
+        ]
+        for name, text, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(eku_from_x509_text(text), expected)
+
+
+class CaEku(unittest.TestCase):
+    """CA.issue() tells an omitted eku from an explicit one, also on a server fixture."""
+
+    def setUp(self):
+        if not tls.openssl_available():
+            self.skipTest("no openssl command to make certificates")
+        self.ca = tls.CA("ca-eku")
+        self.addCleanup(self.ca.remove)
+
+    def eku(self, name, **kw):
+        """The extendedKeyUsage of an issued certificate, from the \"X509v3 Extended Key Usage\" section of -text."""
+        crt, _ = self.ca.issue(name, "/CN=" + name, **kw)
+        p = subprocess.run(["openssl", "x509", "-noout", "-text", "-in", crt],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout.decode("utf-8", "replace"))
+        return eku_from_x509_text(p.stdout.decode("utf-8", "replace"))
+
+    def test_explicit_client_auth_eku_on_a_server_fixture(self):
+        self.assertEqual(self.eku("server-client-eku", server=True, eku="clientAuth"),
+                         "TLS Web Client Authentication")
+
+    def test_omitted_eku_on_a_server_fixture_is_server_auth(self):
+        self.assertEqual(self.eku("server-default-eku", server=True), "TLS Web Server Authentication")
+
+    def test_none_eku_omits_the_extension(self):
+        self.assertEqual(self.eku("server-no-eku", server=True, eku=None), "")
 
 
 class TestFiles(unittest.TestCase):

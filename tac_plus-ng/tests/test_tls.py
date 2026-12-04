@@ -628,6 +628,104 @@ class RadiusOverTls(TlsTestCase):
         self.assertNotEqual(r.code_name, "Access-Accept", r)
 
 
+# RADIUS/1.1 has no Message-Authenticator attribute: new_rad_pak() appends
+# none, so a reply may use all 4076 attribute bytes after the 20-byte header.
+# Fifteen Cisco-AVPairs with a 247-byte value are 15 * 255 bytes; a 16th with
+# a 243-byte value is 251 bytes, ending exactly at 4076. One more byte does
+# not fit.
+RADIUS11_BOUNDARY_VALUES = [247] * 15 + [243]
+RADIUS11_OVERFLOW_VALUES = [247] * 15 + [244]
+
+
+def radius11_policy():
+    """Two profiles whose attributes end at, and one byte past, 4076 bytes."""
+    def profile(name, values):
+        return ("\tprofile %s {\n\t\tscript {\n\t\t\tif (aaa.protocol == radius) {\n" % name
+                + "".join('\t\t\t\tset radius[Cisco:Cisco-AVPair] = "%s"\n' % ("y" * n) for n in values)
+                + "\t\t\t\tpermit\n\t\t\t}\n\t\t}\n\t}\n")
+
+    return ("\tinclude = \"%s\"\n" % os.path.join(SOURCE, "tac_plus-ng", "sample", "radius-dict.cfg")
+            + "\tdevice certnas.tactest {\n\t}\n"
+            + profile("boundary11", RADIUS11_BOUNDARY_VALUES)
+            + profile("overflow11", RADIUS11_OVERFLOW_VALUES)
+            + "\tuser boundary-user {\n\t\tpassword login = clear boundarypw\n\t\tpassword pap = login\n"
+              "\t\tprofile = boundary11\n\t}\n"
+            + "\tuser overflow-user {\n\t\tpassword login = clear overflowpw\n\t\tpassword pap = login\n"
+              "\t\tprofile = overflow11\n\t}\n")
+
+
+def radius11_attributes(raw):
+    """(type, value) pairs in a RADIUS/1.1 reply; attributes start at offset 20."""
+    attrs = []
+    p = 20
+    while p + 2 <= len(raw):
+        attr_type, attr_len = raw[p], raw[p + 1]
+        if attr_len < 2 or p + attr_len > len(raw):
+            break
+        attrs.append((attr_type, raw[p + 2:p + attr_len]))
+        p += attr_len
+    return attrs
+
+
+def radius11_avpairs(raw):
+    """Cisco-AVPair values (vendor 9, sub-type 1) in a RADIUS/1.1 reply."""
+    values = []
+    for attr_type, value in radius11_attributes(raw):
+        if attr_type != 26 or len(value) < 4 or struct.unpack("!I", value[:4])[0] != 9:
+            continue
+        p = 4
+        while p + 2 <= len(value):
+            sub_type, sub_len = value[p], value[p + 1]
+            if sub_len < 2 or p + sub_len > len(value):
+                break
+            if sub_type == 1:
+                values.append(value[p + 2:p + sub_len])
+            p += sub_len
+    return values
+
+
+class RadiusOverTls11(TlsTestCase):
+    """RADIUS/1.1 (ALPN radius/1.1) replies reserve no Message-Authenticator.
+
+    new_rad_pak() adds the 18-byte attribute only for RADIUS/1.0. A profile
+    whose attributes end exactly at the 4076-byte limit makes a legal
+    4096-byte packet; one byte past the limit must still be dropped.
+    """
+
+    LISTEN = {"tls": "tls = yes"}
+    BODY = TLS_REALM + radius11_policy()
+
+    def exchange11(self, user, password):
+        token = struct.pack("!I", 0x51ad1e55)
+        attrs = bytes([1, len(user) + 2]) + user.encode() + bytes([2, len(password) + 2]) + password.encode()
+        request = bytes([1, 0]) + struct.pack("!H", 20 + len(attrs)) + token + bytes(12) + attrs
+
+        ctx = self.context("certnas")
+        ctx.set_alpn_protocols(["radius/1.1"])
+        c = self.radius(b"", listener="tls", tls=ctx)
+        c.send_raw(request)
+        raw = c.recv_raw()
+
+        self.assertEqual(raw[0], 2, "expected Access-Accept, got code %d" % raw[0])
+        self.assertEqual(raw[4:8], token, "the reply token does not echo the request token")
+        self.assertEqual(struct.unpack("!H", raw[2:4])[0], len(raw), "the reply length field is wrong")
+        return raw
+
+    def test_attribute_ending_at_the_boundary_is_sent(self):
+        raw = self.exchange11("boundary-user", "boundarypw")
+        self.assertNotIn(80, [t for t, _ in radius11_attributes(raw)],
+                         "a RADIUS/1.1 reply carries a Message-Authenticator")
+        self.assertEqual([len(v) for v in radius11_avpairs(raw)], RADIUS11_BOUNDARY_VALUES,
+                         "the attribute ending at the 4076-byte boundary was dropped")
+        self.assertEqual(len(raw), 4096, "the boundary reply is not exactly 4096 bytes")
+
+    def test_attribute_past_the_boundary_is_dropped(self):
+        raw = self.exchange11("overflow-user", "overflowpw")
+        self.assertEqual([len(v) for v in radius11_avpairs(raw)], RADIUS11_OVERFLOW_VALUES[:-1],
+                         "an attribute past the 4076-byte boundary was sent")
+        self.assertEqual(len(raw), 20 + sum(8 + n for n in RADIUS11_OVERFLOW_VALUES[:-1]))
+
+
 class ListenerAaaProtocol(TlsTestCase):
     """aaa.protocol on a TLS listener: TACACS+ over TLS and RADIUS over TLS each get their own listener."""
 
