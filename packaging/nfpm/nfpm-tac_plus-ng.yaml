@@ -1,0 +1,67 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
+#
+# udt-tac_plus-ng: the daemon, systemd unit, config directory, examples.
+# Built by packaging/nfpm/build.sh; VERSION, RELEASE, ARCH, and STAGE are
+# supplied by that script.
+name: udt-tac_plus-ng
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+release: ${RELEASE}.el9
+section: default
+priority: optional
+maintainer: UDT Packaging <support@udtonline.com>
+vendor: United Data Technologies
+homepage: https://github.com/UnitedDataTechnologies/event-driven-servers
+license: LicenseRef-Marc-Huber AND LicenseRef-Bundled-Notices
+description: |
+  TACACS+ NG from the UDT fork, with native MAVIS modules and a systemd
+  service for administrator-managed configuration.
+
+depends:
+  - udt-mavis = ${VERSION}-${RELEASE}.el9
+  - libmavis.so.0()(64bit)
+  - libssl.so.3()(64bit)
+  - libcrypto.so.3()(64bit)
+  - libcrypt.so.2()(64bit)
+  - libpcre2-8.so.0()(64bit)
+  - libc.so.6()(64bit)
+
+provides:
+  - tac_plus-ng
+
+contents:
+  - src: usr/local/bin/tac_plus-ng
+    dst: /usr/local/bin/tac_plus-ng
+    file_info:
+      mode: 0755
+  - src: usr/lib/systemd/system/tac_plus_ng.service
+    dst: /usr/lib/systemd/system/tac_plus_ng.service
+    file_info:
+      mode: 0644
+  - dst: /etc/tacacs
+    type: dir
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/udt-tac_plus-ng
+    type: dir
+    file_info:
+      mode: 0755
+  # The EAP-TTLS example only exists on branches that carry that feature.
+  - src: usr/share/doc/udt-tac_plus-ng/*.cfg.example
+    dst: /usr/share/doc/udt-tac_plus-ng/
+    file_info:
+      mode: 0644
+  - src: usr/share/licenses/udt-tac_plus-ng/LICENSE
+    dst: /usr/share/licenses/udt-tac_plus-ng/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+
+rpm:
+  summary: UDT build of the TACACS+ NG server
+  group: Applications/System
+  packager: UDT Packaging <support@udtonline.com>
+  buildhost: udt-build
+  compression: gzip

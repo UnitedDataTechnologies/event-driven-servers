@@ -1,0 +1,108 @@
+# Copyright (C) 2026 TaranacLabs
+# All rights reserved.
+#
+# Build the udt-tac_plus-ng and udt-mavis RPMs with nfpm inside Oracle Linux 9
+# (the packages target el9, so they must link against OL9's glibc). The
+# packaging/ directory has the nfpm configs and the build/verify scripts.
+
+name: packaging
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/packaging.yml"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref to package (default: the branch the workflow runs on)"
+        required: false
+        type: string
+      version:
+        description: "RPM version (default: UTC timestamp YYYY.MM.DD.HH)"
+        required: false
+        type: string
+      release:
+        description: "RPM release number (default: workflow run number)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packaging-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OL9_IMAGE: oraclelinux:9
+  NFPM_VERSION: "2.49.0"
+
+jobs:
+  rpm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Compute package version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE: ${{ inputs.release }}
+        run: |
+          version="${INPUT_VERSION:-$(date -u +%Y.%m.%d.%H)}"
+          release="${INPUT_RELEASE:-$GITHUB_RUN_NUMBER}"
+          if ! [[ "$version" =~ ^[0-9][0-9A-Za-z._]*$ ]]; then
+            echo "version must start with a digit and contain only digits, letters, dots, and underscores" >&2
+            exit 2
+          fi
+          if ! [[ "$release" =~ ^[1-9][0-9]*$ ]]; then
+            echo "release must be a positive integer" >&2
+            exit 2
+          fi
+          {
+            echo "version=$version"
+            echo "release=$release"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "epoch=$(git show -s --format=%ct HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build RPMs in Oracle Linux 9
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE: ${{ steps.version.outputs.release }}
+          COMMIT: ${{ steps.version.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
+        run: |
+          docker run --rm \
+            --volume "$PWD:/src" \
+            --workdir /src \
+            --env VERSION --env RELEASE --env COMMIT --env SOURCE_DATE_EPOCH \
+            --env NFPM_VERSION \
+            "$OL9_IMAGE" \
+            packaging/nfpm/build.sh --install-deps
+
+      - name: Verify install in a clean Oracle Linux 9
+        run: |
+          docker run --rm \
+            --volume "$PWD:/src:ro" \
+            --workdir /src \
+            "$OL9_IMAGE" \
+            packaging/nfpm/verify-rpms.sh dist
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: udt-tac_plus-ng-rpms-${{ steps.version.outputs.version }}-${{ steps.version.outputs.release }}
+          path: |
+            dist/*.rpm
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/build-info.txt
+          if-no-files-found: error
