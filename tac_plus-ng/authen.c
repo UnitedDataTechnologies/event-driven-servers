@@ -1361,6 +1361,10 @@ enum token eap_ttls_authorize(tac_session *session, const char *username,
 	res = author_eval_profile(session, session->profile,
 				  session->ctx->realm->script_profile_parent_first);
 
+    // as in eap_authorize(): a regex match error or malformed backend data fails the login; eap.c caches the result
+    if (session->bad_backend_data)
+	res = S_deny;
+
     report_auth(session, "radius eap-ttls pap login", *hint, res);
     return res;
 }
