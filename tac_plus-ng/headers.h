@@ -481,6 +481,10 @@ struct realm {
 	BISTATE(visited);
 	BISTATE(skip_parent_script);
 	BISTATE(do_callcheck);
+	TRISTATE(eap_inner_method_pap_ok);
+	TRISTATE(eap_inner_method_chap_ok);
+	TRISTATE(eap_inner_method_mschap_ok);
+	TRISTATE(eap_inner_method_mschapv2_ok);
 #ifdef WITH_SSL
 	TRISTATE(tls_accept_expired);
 	TRISTATE(tls_autodetect);
@@ -537,7 +541,6 @@ struct realm {
     char *eap_cafile;
     char *eap_pass;
     int eap_config;		/* realm has its own eap {} block */
-    enum token eap_inner_method;	/* S_pap for EAP-TTLS */
     enum token eap_identity_source;	/* S_cert_cn, S_cert_san, S_eap_identity, S_inner_identity */
     int eap_verify_client;
     int eap_timeout;
@@ -751,6 +754,7 @@ struct tac_session {
 	    u_char *challenge;
 	    size_t challenge_len;
 	    u_char *nt_response;
+	    char *auth_response; // mschapv2 auth response
 	    char *nt_key; // Hexadecimal NT hash or PasswordHashHash, MAVIS only
 	    u_char key_is_hashhash;
 	    u_char version;
@@ -1025,7 +1029,6 @@ size_t rad_strip_user_name(tac_session *);
 size_t rad_eap_effective_payload_len(tac_session *, u_char);
 int rad_eap_reply_room(tac_session *, u_char, size_t, size_t, size_t *);
 int rad_eap_reply_fits(tac_session *, u_char, size_t, size_t);
-void eap_identity_authorize_final(tac_session *session);
 void eap_authorize_cancel(tac_session *session);
 #endif
 
@@ -1049,8 +1052,7 @@ void authen_init(void);
 void eap_authorize(tac_session * session);
 void eap_md5_authorize(tac_session *session);
 void eap_report_reject(tac_session * session, const char *reason);
-enum token eap_ttls_authorize(tac_session * session, const char * username,
-			      const char * password, char **resp, enum hint_enum * hint);
+void eap_ttls_authorize(tac_session * session);
 #endif
 #ifdef WITH_CRYPTO
 int rad_add_mppe_key(tac_session * session, const u_char * key, size_t key_len, u_char attribute);
@@ -1201,6 +1203,18 @@ ssize_t update_bio(struct context *);
 ssize_t sendto_spoof(sockaddr_union * from_addr, sockaddr_union * dest_addr, void *buf, size_t len);
 void dump_hex(u_char * data, size_t data_len, char **buf);
 void dump_hex_mschap(u_char *data, size_t data_len, char **buf);
+
+#define MSCHAP_TAC_PRE_LEN 1
+#define MSCHAP_RAD_PRE_LEN 2
+#define MSCHAPv1_CHALLENGE_LEN 8
+#define MSCHAPv2_CHALLENGE_LEN 16
+#define MSCHAP_LM_RESPONSE_LEN 24
+#define MSCHAP_NT_RESPONSE_LEN 24
+#define MSCHAP_TAC_RESPONSE_LEN 49
+#define MSCHAP_RAD_RESPONSE_LEN 50
+#define MSCHAP_NT_HASH_LEN 16
+
+void mschapv2_challengehash(u_char peer_challenge[MSCHAPv2_CHALLENGE_LEN], u_char auth_challenge[MSCHAPv2_CHALLENGE_LEN], char *username, u_char out[MSCHAPv1_CHALLENGE_LEN]);
 
 char hexbyte(char *);
 

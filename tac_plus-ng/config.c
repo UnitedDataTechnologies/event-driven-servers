@@ -460,7 +460,10 @@ void complete_realm(tac_realm *r)
 	   defaults instead. Scalar "eap = yes" takes the parent's settings
 	   over here, after parsing knows whether there is an eap block. */
 	if (!r->eap_config) {
-	    RS(eap_inner_method, S_unknown);
+	    RS(eap_inner_method_pap_ok, TRISTATE_DUNNO);
+	    RS(eap_inner_method_chap_ok, TRISTATE_DUNNO);
+	    RS(eap_inner_method_mschap_ok, TRISTATE_DUNNO);
+	    RS(eap_inner_method_mschapv2_ok, TRISTATE_DUNNO);
 	    RS(eap_identity_source, S_unknown);
 	    RS(eap_verify_client, -1);
 	}
@@ -468,6 +471,7 @@ void complete_realm(tac_realm *r)
 	RS(eap_max_message, -1);
 	RS(eap_max_sessions, -1);
 
+// FIXME -- his is alway false
 	if (r->eap_config && r->eap_ttls_ok == TRISTATE_DUNNO && rp->eap_ttls_ok == TRISTATE_YES) {
 	    r->eap_ttls_ok = TRISTATE_NO;
 	    r->eap_tls_ok = TRISTATE_YES;
@@ -589,8 +593,8 @@ void complete_realm(tac_realm *r)
     int eap_tls = eap_ttls || (r->eap == TRISTATE_YES && r->eap_tls_ok == TRISTATE_YES);
     if (eap_tls || (r->eap == TRISTATE_YES && r->eap_md5_ok == TRISTATE_YES)) {
 	if (eap_ttls) {
-	    if (r->eap_inner_method == S_unknown)
-		r->eap_inner_method = S_pap;
+	    if (r->eap_inner_method_pap_ok == TRISTATE_DUNNO && r->eap_inner_method_chap_ok == TRISTATE_DUNNO && r->eap_inner_method_mschap_ok == TRISTATE_DUNNO && r->eap_inner_method_mschapv2_ok == TRISTATE_DUNNO)
+		r->eap_inner_method_pap_ok = TRISTATE_YES;
 	    if (r->eap_identity_source == S_unknown)
 		r->eap_identity_source = S_inner_identity;
 	    if (r->eap_identity_source != S_inner_identity) {
@@ -598,7 +602,7 @@ void complete_realm(tac_realm *r)
 		exit(EX_CONFIG);
 	    }
 	} else {
-	    if (r->eap_inner_method != S_unknown) {
+	    if (r->eap_inner_method_pap_ok != TRISTATE_DUNNO && r->eap_inner_method_chap_ok != TRISTATE_DUNNO && r->eap_inner_method_mschap_ok != TRISTATE_DUNNO && r->eap_inner_method_mschapv2_ok != TRISTATE_DUNNO) {
 		report_cfg_error(LOG_ERR, ~0, "%s: realm %s: eap-inner-method is only valid for EAP-TTLS", common_data.conffile, r->name.txt);
 		exit(EX_CONFIG);
 	    }
@@ -848,7 +852,6 @@ static tac_realm *new_realm(char *name, tac_realm *parent)
 	":TLS_AES_128_GCM_SHA256";
     r->tls_min_version = -1;	// by aaa.protocol of the listener, see tls_min_version() in main.c
     r->eap_verify_client = -1;
-    r->eap_inner_method = S_unknown;
     r->eap_timeout = -1;
     r->eap_max_message = -1;
     r->eap_max_sessions = -1;
@@ -2754,10 +2757,39 @@ void parse_decls_real(struct sym *sym, tac_realm *r)
 		case S_eap_inner_method:
 		    sym_get(sym);
 		    parse(sym, S_equal);
-		    if (sym->code != S_pap)
-			parse_error(sym, "Expected pap (the only supported EAP-TTLS inner method)");
-		    r->eap_inner_method = S_pap;
-		    sym_get(sym);
+		    r->eap_inner_method_pap_ok = TRISTATE_DUNNO;
+		    r->eap_inner_method_chap_ok = TRISTATE_DUNNO;
+		    r->eap_inner_method_mschap_ok = TRISTATE_DUNNO;
+		    r->eap_inner_method_mschapv2_ok = TRISTATE_DUNNO;
+		    do {
+			switch(sym->code) {
+			case S_pap:
+			    r->eap_inner_method_pap_ok = TRISTATE_YES;
+			    sym_get(sym);
+			    break;
+			case S_chap:
+			    r->eap_inner_method_chap_ok = TRISTATE_YES;
+			    sym_get(sym);
+			    break;
+			case S_mschap:
+			    r->eap_inner_method_mschap_ok = TRISTATE_YES;
+			    sym_get(sym);
+			    break;
+			case S_mschapv2:
+			    r->eap_inner_method_mschapv2_ok = TRISTATE_YES;
+			    sym_get(sym);
+			    break;
+			case S_none:
+			    r->eap_inner_method_pap_ok = TRISTATE_NO;
+			    r->eap_inner_method_chap_ok = TRISTATE_NO;
+			    r->eap_inner_method_mschap_ok = TRISTATE_NO;
+			    r->eap_inner_method_mschapv2_ok = TRISTATE_NO;
+			    sym_get(sym);
+			    break;
+			default:
+			    parse_error_expect(sym, S_pap, S_chap, S_mschap, S_mschapv2, S_none, S_unknown);
+			}
+		    } while(parse_comma(sym));
 		    continue;
 		case S_eap_identity_source:
 		    sym_get(sym);

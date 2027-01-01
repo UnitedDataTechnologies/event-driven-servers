@@ -17,7 +17,7 @@
    3. The end-user documentation  included with the redistribution,  if
       any, must include the following acknowledgment:
 
-          This product includes software developed by Marc Huber
+        This product includes software developed by Marc Huber
 	  (Marc.Huber@web.de).
 
       Alternately,  this  acknowledgment  may  appear  in the software
@@ -356,7 +356,7 @@ static int eap_ttls_avp_next(const u_char *buf, size_t len, size_t *off,
     length = ((size_t) buf[*off + 5] << 16) |
 	     ((size_t) buf[*off + 6] << 8) | (size_t) buf[*off + 7];
 
-    if (code == EAP_TTLS_AVP_CODE_RADIUS_VENDOR_SPECIFIC)
+    if (!(flags & EAP_TTLS_AVP_FLAG_V) && code == RADIUS_A_VENDOR_SPECIFIC)
 	return EAP_TTLS_AVP_MALFORMED;
     if (length > max_message)
 	return EAP_TTLS_AVP_MALFORMED;
@@ -385,9 +385,19 @@ static int eap_ttls_avp_next(const u_char *buf, size_t len, size_t *off,
     avp->data = buf + *off + hdr;
     avp->data_len = length - hdr;
 
-    if (code != EAP_TTLS_AVP_USER_NAME && code != EAP_TTLS_AVP_USER_PASSWORD &&
-	(flags & EAP_TTLS_AVP_FLAG_M))
+    if (!avp->vendor_id) {
+	if (code != RADIUS_A_USER_NAME && code != RADIUS_A_USER_PASSWORD &&
+	    code != RADIUS_A_CHAP_PASSWORD && code != RADIUS_A_CHAP_CHALLENGE &&
+	    code != RADIUS_A_EAP_MESSAGE && (flags & EAP_TTLS_AVP_FLAG_M))
+	    return EAP_TTLS_AVP_UNKNOWN_MANDATORY;
+    } else if (avp->vendor_id == RADIUS_VID_MICROSOFT) {
+	if (code != RADIUS_A_MS_CHAP_RESPONSE && code != RADIUS_A_MS_CHAP_CHALLENGE &&
+	    code != RADIUS_A_MS_CHAP2_RESPONSE && (flags & EAP_TTLS_AVP_FLAG_M))
+	    return EAP_TTLS_AVP_UNKNOWN_MANDATORY;
+    } else if (flags & EAP_TTLS_AVP_FLAG_M) {
 	return EAP_TTLS_AVP_UNKNOWN_MANDATORY;
+    }
+
 
     *off += padded;
     return EAP_TTLS_AVP_OK;
@@ -412,7 +422,7 @@ static size_t eap_ttls_avp_encode(u_char *buf, size_t buflen, uint32_t code,
 
     if (!buf || (!data && data_len))
 	return 0;
-    if (code == EAP_TTLS_AVP_CODE_RADIUS_VENDOR_SPECIFIC)
+    if (!(flags & EAP_TTLS_AVP_FLAG_V) && code == RADIUS_A_VENDOR_SPECIFIC)
 	return 0;
 
     flags &= EAP_TTLS_AVP_FLAG_V | EAP_TTLS_AVP_FLAG_M;
@@ -502,8 +512,7 @@ static int eap_ttls_avp_complete_len(const u_char *buf, size_t len,
 	length = ((size_t) buf[off + 5] << 16) |
 		 ((size_t) buf[off + 6] << 8) | (size_t) buf[off + 7];
 
-	if (code == EAP_TTLS_AVP_CODE_RADIUS_VENDOR_SPECIFIC ||
-	    length > max_message)
+	if ((!(flags & EAP_TTLS_AVP_FLAG_V) && code == RADIUS_A_VENDOR_SPECIFIC) || length > max_message)
 	    return -1;
 
 	hdr = EAP_TTLS_AVP_HDR_LEN;
@@ -1211,6 +1220,8 @@ static int eap_add_user_name(tac_session *session, struct eap_session *es, const
  * extraction failure or a denial send EAP-Failure in an Access-Reject.
  * rad_send_eap_reply() frees the tac_session, so do not touch it afterwards.
  */
+static void eap_identity_authorize_final(tac_session *session);
+
 static void eap_identity_authorize(tac_session *session, struct eap_session *es,
 					 u_char identifier)
 {
@@ -1257,6 +1268,7 @@ static void eap_identity_authorize(tac_session *session, struct eap_session *es,
     memcpy(session->eap.state, es->state, es->state_len);
     session->eap.state_len = es->state_len;
     session->eap.identifier = identifier;
+    session->resumefn = eap_identity_authorize_final;
 
     eap_authorize(session);
 }
@@ -1269,7 +1281,7 @@ void eap_authorize_cancel(tac_session *session)
 	es->flags &= ~EAP_F_AUTHZ_PENDING;
 }
 
-void eap_identity_authorize_final(tac_session *session)
+static void eap_identity_authorize_final(tac_session *session)
 {
     struct eap_session *es = eap_lookup(session, session->eap.state, session->eap.state_len);
     u_char identifier = session->eap.identifier;
@@ -2322,6 +2334,8 @@ static void eap_ttls_phase2_fail(tac_session *session, struct eap_session *es,
  * EAP-Success with the profile AVPs. Never log AVP data: the User-Password is
  * cleartext inside TLS.
  */
+static void eap_ttls_authorize_final(tac_session *session);
+
 static void eap_ttls_phase2_request(tac_session *session, struct eap_session *es,
 				    const struct eap_parsed *parsed)
 {
@@ -2335,6 +2349,39 @@ static void eap_ttls_phase2_request(tac_session *session, struct eap_session *es
     if (!(es->flags & EAP_F_HANDSHAKE_DONE)) {
 	eap_ttls_phase2_fail(session, es, parsed->identifier,
 			     "phase-2 response before the TLS handshake");
+	return;
+    }
+
+    if (es->flags & EAP_F_TTLS_MSCHAP2_SUCCESS_SENT) {
+	if (tls_data_len || (parsed->flags & (EAP_TTLS_FLAG_L | EAP_TTLS_FLAG_M))) {
+	    eap_ttls_phase2_fail(session, es, parsed->identifier,
+				 "unexpected data after MS-CHAP2-Success");
+	    return;
+	}
+	if (es->profile_attrs && es->profile_attrs_len && session->radius_data) {
+	    struct radius_data *rd = session->radius_data;
+	    if (rd->data_len + es->profile_attrs_len + RADIUS_HDR_SIZE + rad_ma_reserve(session) <= sizeof(rd->data)) {
+		memcpy(rd->data + rd->data_len, es->profile_attrs, es->profile_attrs_len);
+		rd->data_len += es->profile_attrs_len;
+	    }
+	}
+#ifdef WITH_CRYPTO
+	if (!eap_add_mppe(session, es)) {
+	    free(es->profile_attrs);
+	    es->profile_attrs = NULL;
+	    es->profile_attrs_len = 0;
+	    if (session->radius_data)
+		session->radius_data->data_len = 0;
+	    es->flags |= EAP_F_FAILED;
+	    eap_ttls_avp_reset(es);
+	    eap_send_failure(session, es, parsed->identifier);
+	    return;
+	}
+#endif
+	es->flags |= EAP_F_COMPLETED;
+	es->expires = io_now.tv_sec + EAP_COMPLETED_GRACE;
+	eap_ttls_avp_reset(es);
+	eap_send_success(session, es, parsed->identifier);
 	return;
     }
 
@@ -2447,81 +2494,208 @@ static void eap_ttls_phase2_request(tac_session *session, struct eap_session *es
     {
 	struct eap_ttls_avp avp;
 	const u_char *user_name = NULL, *user_password = NULL;
+	const u_char *chap_password = NULL, *chap_challenge = NULL;
+	const u_char *ms_chap_response = NULL, *ms_chap2_response = NULL, *ms_chap_challenge = NULL;
 	size_t user_name_len = 0, user_password_len = 0, off = 0;
-	int have_user_name = 0, have_user_password = 0;
-	char username[EAP_TTLS_MAX_USER_NAME + 1];
-	char password[EAP_TTLS_MAX_USER_PASSWORD + 1];
-	enum hint_enum hint = hint_nosuchuser;
-	char *resp = NULL;
-	enum token res;
+	size_t chap_password_len = 0, chap_challenge_len = 0;
+	size_t ms_chap_response_len = 0, ms_chap2_response_len = 0, ms_chap_challenge_len = 0;
 
 	while (eap_ttls_avp_next(es->avp_in, es->avp_len, &off, max, &avp) ==
 	       EAP_TTLS_AVP_OK) {
-	    if (avp.code == EAP_TTLS_AVP_USER_NAME && !have_user_name) {
-		user_name = avp.data;
+	    if (!avp.vendor_id && avp.code == RADIUS_A_USER_NAME && !user_name) {
+		user_name = (u_char *) avp.data;
 		user_name_len = avp.data_len;
-		have_user_name = 1;
-	    } else if (avp.code == EAP_TTLS_AVP_USER_PASSWORD && !have_user_password) {
+	    } else if (!avp.vendor_id && avp.code == RADIUS_A_USER_PASSWORD && !user_password) {
 		user_password = avp.data;
 		user_password_len = avp.data_len;
-		have_user_password = 1;
+	    } else if (!avp.vendor_id && avp.code == RADIUS_A_CHAP_PASSWORD && !chap_password) {
+		chap_password = avp.data;
+		chap_password_len = avp.data_len;
+	    } else if (!avp.vendor_id && avp.code == RADIUS_A_CHAP_CHALLENGE && !chap_challenge) {
+		chap_challenge = avp.data;
+		chap_challenge_len = avp.data_len;
+	    } else if (avp.vendor_id == RADIUS_VID_MICROSOFT && avp.code == RADIUS_A_MS_CHAP_CHALLENGE && !ms_chap_challenge) {
+		ms_chap_challenge = avp.data;
+		ms_chap_challenge_len = avp.data_len;
+	    } else if (avp.vendor_id == RADIUS_VID_MICROSOFT && avp.code == RADIUS_A_MS_CHAP_RESPONSE && !ms_chap_response) {
+		ms_chap_response = avp.data;
+		ms_chap_response_len = avp.data_len;
+	    } else if (avp.vendor_id == RADIUS_VID_MICROSOFT && avp.code == RADIUS_A_MS_CHAP2_RESPONSE && !ms_chap2_response) {
+		ms_chap2_response = avp.data;
+		ms_chap2_response_len = avp.data_len;
 	    }
 	}
 
-	if (!have_user_name || !have_user_password) {
-	    eap_ttls_phase2_fail(session, es, parsed->identifier,
-				 "PAP requires User-Name and User-Password AVPs");
-	    return;
-	}
-	if (!user_name_len || user_name_len > EAP_TTLS_MAX_USER_NAME ||
-	    memchr(user_name, 0, user_name_len)) {
-	    eap_ttls_phase2_fail(session, es, parsed->identifier,
-				 "invalid inner User-Name");
-	    return;
-	}
+	struct radius_data *rd = session->radius_data;
+	rd->type = S_unknown;
 
 	/* RFC 5281 7.3 / RFC 2865: the cleartext password may be null-padded
-	   to a multiple of 16. Strip trailing NULs, reject embedded NULs and
-	   bound the value before copying it into a C string. */
+	to a multiple of 16. Strip trailing NULs, reject embedded NULs and
+		bound the value before copying it into a C string. */
 	while (user_password_len && user_password[user_password_len - 1] == 0)
 	    user_password_len--;
-	if (!user_password_len || user_password_len > EAP_TTLS_MAX_USER_PASSWORD ||
-	    memchr(user_password, 0, user_password_len)) {
-	    eap_ttls_phase2_fail(session, es, parsed->identifier,
-				 "invalid inner User-Password");
+
+	if (!user_name_len || user_name_len > EAP_TTLS_MAX_USER_NAME || memchr(user_name, 0, user_name_len)) {
+	    eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner User-Name");
 	    return;
 	}
 
-	memcpy(username, user_name, user_name_len);
-	username[user_name_len] = 0;
-	memcpy(password, user_password, user_password_len);
-	password[user_password_len] = 0;
+	if (!user_name_len || user_name_len > EAP_TTLS_MAX_USER_NAME ||
+	    memchr(user_name, 0, user_name_len)) {
+	    eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner User-Name");
+	    return;
+	}
 
 	/* RFC 5281 7.3: the inner User-Name is authoritative; the outer
 	   EAP-Response/Identity (typically "anonymous") is not used. */
-	str_set(&session->username,
-		mem_strndup(session->mem, (u_char *) username, user_name_len),
-		user_name_len);
+	str_set(&session->username, mem_strndup(session->mem, (u_char *) user_name, user_name_len), user_name_len);
+
 	if (!session->username.txt) {
-	    OPENSSL_cleanse(username, sizeof(username));
-	    OPENSSL_cleanse(password, sizeof(password));
-	    eap_ttls_phase2_fail(session, es, parsed->identifier,
-				 "out of memory storing inner User-Name");
+	    eap_ttls_phase2_fail(session, es, parsed->identifier, "out of memory storing inner User-Name");
 	    return;
 	}
 
-	res = eap_ttls_authorize(session, username, password, &resp, &hint);
-	OPENSSL_cleanse(username, sizeof(username));
-	OPENSSL_cleanse(password, sizeof(password));
-	if (res != S_permit) {
-	    eap_ttls_phase2_fail(session, es, parsed->identifier,
-				 "inner PAP authorization denied");
+	if ((r->eap_inner_method_pap_ok == TRISTATE_YES) && user_password) {
+	    if (!user_password_len || user_password_len > EAP_TTLS_MAX_USER_PASSWORD || memchr(user_password, 0, user_password_len)) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner User-Password");
+		return;
+	    }
+	    session->password = mem_strndup(session->mem, (u_char *) user_password, user_password_len);
+
+	    if (!session->password) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "out of memory storing inner Password");
+		return;
+	    }
+	    rd->type = S_pap;
+	}
+
+	if ((rd->type == S_unknown) && (r->eap_inner_method_chap_ok == TRISTATE_YES) && chap_password && chap_challenge) {
+	    if (chap_password_len != 1 + MD5_LEN || !chap_challenge_len) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner CHAP data");
+		return;
+	    }
+	    session->chap.pppid = chap_password[0];
+	    session->chap.response = mem_copy(session->mem, (u_char *) chap_password + 1, MD5_LEN);
+	    session->chap.response_len = MD5_LEN;
+	    session->chap.challenge = mem_copy(session->mem, (u_char *) chap_challenge, chap_challenge_len);
+	    session->chap.challenge_len = chap_challenge_len;
+
+	    if (!session->chap.response || !session->chap.challenge) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "out of memory storing inner CHAP data");
+		return;
+	    }
+	    rd->type = S_chap;
+	}
+
+	if ((rd->type == S_unknown) && (r->eap_inner_method_mschap_ok == TRISTATE_YES) && ms_chap_challenge && ms_chap_response) {
+	    if (ms_chap_challenge_len != MSCHAPv1_CHALLENGE_LEN || ms_chap_response_len != MSCHAP_RAD_RESPONSE_LEN) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner MSCHAPv1 data");
+		return;
+	    }
+	    session->mschap.challenge = mem_copy(session->mem, (u_char *) ms_chap_challenge, MSCHAPv1_CHALLENGE_LEN);
+	    session->mschap.challenge_len = MSCHAPv1_CHALLENGE_LEN;
+	    session->mschap.ident = ms_chap_response[0];
+	    session->mschap.nt_response = mem_copy(session->mem, (u_char *) ms_chap_response + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN, MSCHAP_NT_RESPONSE_LEN);
+	    session->mschap.version = 1;
+
+	    if (!session->mschap.challenge || !session->mschap.nt_response) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "out of memory storing inner MSCHAPv1 data");
+		return;
+	    }
+	    rd->type = S_mschap;
+	}
+
+	if ((rd->type == S_unknown) && (r->eap_inner_method_mschapv2_ok == TRISTATE_YES) && ms_chap_challenge && ms_chap2_response) {
+	    if (ms_chap_challenge_len != MSCHAPv2_CHALLENGE_LEN || ms_chap2_response_len != MSCHAP_RAD_RESPONSE_LEN) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "invalid inner MSCHAPv2 data");
+		return;
+	    }
+	    session->mschap.challenge_len = MSCHAPv1_CHALLENGE_LEN;
+	    session->mschap.version = 2;
+	    session->mschap.ident = ms_chap2_response[0];
+	    session->mschap.nt_response = mem_copy(session->mem, (u_char *) ms_chap2_response + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN, MSCHAP_NT_RESPONSE_LEN);
+	    session->mschap.challenge = mem_alloc(session->mem, MSCHAPv1_CHALLENGE_LEN);
+	    mschapv2_challengehash((u_char *) ms_chap2_response + MSCHAP_RAD_PRE_LEN, (u_char *) ms_chap_challenge, session->username.txt, session->mschap.challenge);
+
+	    if (!session->mschap.challenge || !session->mschap.nt_response) {
+		eap_ttls_phase2_fail(session, es, parsed->identifier, "out of memory storing inner MSCHAPv2 data");
+		return;
+	    }
+	    rd->type = S_mschapv2;
+	}
+
+	if (rd->type == S_unknown) {
+	    eap_ttls_phase2_fail(session, es, parsed->identifier, "No recognized inner method");
 	    return;
 	}
+
+	es->flags |= EAP_F_AUTHZ_PENDING;
+
+	memcpy(session->eap.state, es->state, es->state_len);
+	session->eap.state_len = es->state_len;
+	session->eap.identifier = parsed->identifier;
+	session->resumefn = eap_ttls_authorize_final;
+	eap_ttls_authorize(session);
+    }
+}
+
+static void eap_ttls_authorize_final(tac_session *session)
+{
+    struct eap_session *es = eap_lookup(session, session->eap.state, session->eap.state_len);
+    u_char identifier = session->eap.identifier;
+
+    if (!es) {
+	report(session, LOG_WARNING, ~0, "EAP: the EAP session ended before the authorization completed");
+	if (session->radius_data)
+	    session->radius_data->data_len = 0;	// the profile attributes must not go with the Access-Reject
+	eap_send_failure(session, NULL, identifier);
+	return;
     }
 
+    es->flags &= ~EAP_F_AUTHZ_PENDING;
+    if (session->mavisauth_res != S_permit) {
+	char info[80];
+	snprintf(info, sizeof(info), "inner eap-ttls %s authorization denied", codestring[session->radius_data->type].txt);
+	eap_ttls_phase2_fail(session, es, identifier, info);
+	return;
+    }
+
+    if (session->radius_data && session->radius_data->type == S_mschapv2) {
+	u_char avp_buf[64], success_val[43], *tls_out = NULL;
+	size_t tls_out_len = 0, avp_len;
+
+	success_val[0] = session->mschap.ident;
+	memcpy(success_val + 1, session->mschap.auth_response, 42); /* "S=<40 hex>" */
+
+	if (!eap_cache_profile_attrs(es, session)) {
+	    eap_ttls_phase2_fail(session, es, identifier, "out of memory caching profile attrs");
+	    return;
+	}
+
+	avp_len = eap_ttls_avp_encode(avp_buf, sizeof(avp_buf),
+				      RADIUS_A_MS_CHAP2_SUCCESS,
+				      EAP_TTLS_AVP_FLAG_V | EAP_TTLS_AVP_FLAG_M,
+				      RADIUS_VID_MICROSOFT,
+				      success_val, sizeof(success_val));
+	if (!avp_len || SSL_write(es->ssl, avp_buf, (int) avp_len) != (int) avp_len ||
+	    !eap_tls_drain(es, &tls_out, &tls_out_len) || !tls_out_len) {
+	    free(tls_out);
+	    eap_ttls_phase2_fail(session, es, identifier, "failed to encrypt MS-CHAP2-Success");
+	    return;
+	}
+
+	es->flags |= EAP_F_TTLS_MSCHAP2_SUCCESS_SENT;
+	eap_ttls_avp_reset(es);
+	es->expires = io_now.tv_sec + EAP_COMPLETED_GRACE;
+	eap_hold_context(session, es);
+	eap_send_request(session, es, EAP_TYPE_TTLS, 0, tls_out, tls_out_len, 1);
+	free(tls_out);
+	return;
+    }
+
+
     if (!eap_cache_profile_attrs(es, session)) {	// a retransmission would get an Access-Accept without them
-	eap_ttls_phase2_fail(session, es, parsed->identifier,
+	eap_ttls_phase2_fail(session, es, identifier,
 			     "out of memory caching Access-Accept profile attributes");
 	return;
     }
@@ -2538,14 +2712,14 @@ static void eap_ttls_phase2_request(tac_session *session, struct eap_session *es
 	    session->radius_data->data_len = 0;
 	es->flags |= EAP_F_FAILED;
 	eap_ttls_avp_reset(es);
-	eap_send_failure(session, es, parsed->identifier);
+	eap_send_failure(session, es, identifier);
 	return;
     }
 #endif
     es->flags |= EAP_F_COMPLETED;
     es->expires = io_now.tv_sec + EAP_COMPLETED_GRACE;
     eap_ttls_avp_reset(es);
-    eap_send_success(session, es, parsed->identifier);
+    eap_send_success(session, es, identifier);
 }
 
 /*
@@ -2908,6 +3082,7 @@ void eap_radius_request(tac_session *session)
 	session->chap.challenge = mem_copy(session->mem, es->md5_challenge, EAP_MD5_CHALLENGE_LEN);
 	session->chap.challenge_len = EAP_MD5_CHALLENGE_LEN;
 	session->chap.pppid = es->md5_challenge_id;
+	session->resumefn = eap_identity_authorize_final;
 	es->flags |= EAP_F_AUTHZ_PENDING;	// eap_identity_authorize_final() clears it
 	eap_md5_authorize(session);
 	return;

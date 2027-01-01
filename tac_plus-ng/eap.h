@@ -73,14 +73,11 @@
 
 /* EAP-TTLS AVPs (RFC 5281 10.1): 4-octet code, flags, 3-octet length,
    optional Vendor-ID, data, zero padding to a 4-octet boundary. */
-#define EAP_TTLS_AVP_USER_NAME     1
-#define EAP_TTLS_AVP_USER_PASSWORD 2
 #define EAP_TTLS_AVP_FLAG_V        0x80
 #define EAP_TTLS_AVP_FLAG_M        0x40
 #define EAP_TTLS_AVP_FLAG_RESERVED 0x3f
 #define EAP_TTLS_AVP_HDR_LEN       8	/* code, flags and length */
 #define EAP_TTLS_AVP_VENDOR_LEN    4	/* Vendor-ID when V is set */
-#define EAP_TTLS_AVP_CODE_RADIUS_VENDOR_SPECIFIC 26
 
 /* Inner PAP bounds: the RADIUS User-Name/User-Password value limits. */
 #define EAP_TTLS_MAX_USER_NAME     255
@@ -191,6 +188,7 @@ struct eap_session {
 #define EAP_F_AUTHZ_PENDING 0x400
 #define EAP_F_MD5           0x800
 #define EAP_F_TTLS_STARTED  0x1000
+#define EAP_F_TTLS_MSCHAP2_SUCCESS_SENT 0x2000
     struct eap_methods methods;	/* methods not offered yet */
 
     enum eap_tls_state tls_state;

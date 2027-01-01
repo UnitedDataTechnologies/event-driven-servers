@@ -215,7 +215,7 @@ static void report_auth(tac_session *session, char *what, enum hint_enum hint, e
     log_exec(session, session->ctx, session->radius_data ? S_radius_access : S_authentication, io_now.tv_sec);
 }
 
-static int password_requirements_failed(tac_session *session, char *what)
+static int password_requirements_failed(tac_session *session, char *what, char **msgp)
 {
     tac_realm *r = session->ctx->realm;
 
@@ -229,10 +229,13 @@ static int password_requirements_failed(tac_session *session, char *what)
 	    report(session, LOG_ERR, ~0, "password doesn't meet minimum requirements");
 	    report_auth(session, what, hint_weak_password, S_deny);
 	    char *msg = eval_log_format(session, session->ctx, NULL, li_password_minreq, io_now.tv_sec, NULL);
-	    if (session->ctx->aaa_protocol == S_tacacs_tcp || session->ctx->aaa_protocol == S_tacacs_tls)
-		send_authen_reply(session, TAC_PLUS_AUTHEN_STATUS_FAIL, msg, 0, NULL, 0, 0);
-	    else		// radius
-		rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, msg);
+	    if (!session->tls_data) {
+		if (session->ctx->aaa_protocol == S_tacacs_tcp || session->ctx->aaa_protocol == S_tacacs_tls)
+		    send_authen_reply(session, TAC_PLUS_AUTHEN_STATUS_FAIL, msg, 0, NULL, 0, 0);
+		else		// radius
+		    rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, msg);
+	    } else if (msgp)
+		*msgp = msg;
 	    return -1;
 	}
     }
@@ -753,7 +756,8 @@ static int refuse_rad_session(tac_session *session, char *info, enum pw_ix pw_ix
 {
     if (session->user && session->user->passwd[pw_ix] && session->user->passwd[pw_ix]->type == S_error) {
 	report_auth(session, info, hint_error, S_deny);
-	rad_send_error(session, RADIUS_V_ERROR_CAUSE_ADMINISTRATIVELY_PROHIBITED);
+	if (!session->tls_data)
+	    rad_send_error(session, RADIUS_V_ERROR_CAUSE_ADMINISTRATIVELY_PROHIBITED);
 	return -1;
     }
     return 0;
@@ -1136,7 +1140,7 @@ static void do_mab_eap(tac_session *session)
     report_auth(session, info, hint, res);
 done:
     session->mavisauth_res = res;
-    eap_identity_authorize_final(session);
+    session->resumefn(session);
 }
 
 void eap_md5_authorize(tac_session *session)
@@ -1203,7 +1207,7 @@ void eap_md5_authorize(tac_session *session)
     report_auth(session, info, hint, res);
 done:
     session->mavisauth_res = res;
-    eap_identity_authorize_final(session);
+    session->resumefn(session);
 }
 
 // crl backend = mavis: the EAP-TLS client sent a certificate, so the back-end must approve it
@@ -1240,7 +1244,7 @@ static void do_rad_mfa_eap(tac_session *session)
 	session->mavisauth_res = S_deny;
     }
     report_auth(session, session->mfa_info, session->mfa_hint, session->mavisauth_res);
-    eap_identity_authorize_final(session);
+    session->resumefn(session);
 }
 #endif
 
@@ -1374,7 +1378,7 @@ void eap_authorize(tac_session *session)
 
     report_auth(session, info, hint, session->mavisauth_res);
 done:
-    eap_identity_authorize_final(session);
+    session->resumefn(session);
 }
 #endif				/* WITH_SSL */
 
@@ -1406,6 +1410,9 @@ static void set_pwdat(tac_session *session, struct pwdat **pwdat, enum pw_ix *pw
 	*pwdat = NULL;
 }
 
+static void mschap_helper(tac_session *session, enum token *res, enum hint_enum *hint, char **resp, u_char *nt_hash, int *nt_hash_set);
+static void set_mschap_attributes(tac_session *session, enum token res, int nt_hash_set, u_char nt_hash[MSCHAP_NT_HASH_LEN], int eap);
+
 #ifdef WITH_SSL
 /*
  * Authorization for the inner PAP identity of an EAP-TTLS session
@@ -1416,149 +1423,88 @@ static void set_pwdat(tac_session *session, struct pwdat **pwdat, enum pw_ix *pw
  * path: host ACL, ruleset, user expiry, profile evaluation and reporting.
  * The password is verified against the local credential and is never logged
  * or copied into the session.
- *
- * Limitations of this cut:
- * - MAVIS-only credentials cannot be challenged inside EAP-TTLS (there is
- *   no password prompt and no extra RADIUS exchange), so they are denied
- *   instead of silently bypassed.
- * - MFA cannot be challenged inside EAP-TTLS, so a session that requires it
- *   is denied rather than accepted without the second factor.
- * - Only local passwords are supported; realm-level MAVIS login lookups are
- *   not performed.
  */
-enum token eap_ttls_authorize(tac_session *session, const char *username,
-			      const char *password, char **resp, enum hint_enum *hint)
+void eap_ttls_authorize(tac_session *session)
 {
-    enum token res;
-    enum pw_ix pw_ix = PW_LOGIN;
-    struct pwdat *pwdat = NULL;
+    struct radius_data *rd = session->radius_data;
+    char info[80];
+    snprintf(info, sizeof(info), "radius eap-ttls %s login", codestring[rd->type].txt);
 
-    if (!username || !*username) {
-	*hint = hint_nosuchuser;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    }
+    enum token res = S_deny;
 
-    /* The inner User-Name is authoritative; keep session->username in sync
-       even if a caller did not set it before. */
-    if (!session->username.txt || strcmp(session->username.txt, username)) {
-	str_set(&session->username, mem_strdup(session->mem, (char *) username), 0);
-	if (!session->username.txt) {
-	    *hint = hint_denied;
-	    report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	    return S_deny;
-	}
-    }
+    char *resp = NULL;
+    if (rd->type == S_pap && password_requirements_failed(session, info, &resp))
+	goto done;
 
-    res = lookup_and_set_user(session, "radius eap-ttls pap login");
-    if (res != S_permit) {
-	if (res != S_deny) {
-	    /* No host ACL denial was reported: no matching user account. */
-	    *hint = hint_nosuchuser;
-	    report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	    res = S_deny;
-	}
-	return res;
-    }
-
-    /* A host action may permit without a matching user account. */
-    if (!session->user) {
-	*hint = hint_denied_by_acl;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    }
-
-    /*
-     * Password-path parity for the login credential. Unlike the RADIUS
-     * password paths, refuse_rad_session() must not be used here: it sends a
-     * RADIUS Protocol-Error, while the EAP caller has to send EAP-Failure in
-     * an Access-Reject. The default S_deny credential (no login password
-     * configured) is not an explicit login = deny; the inner PAP password is
-     * the credential in that case.
-     */
-    switch (session->user->passwd[PW_LOGIN]->type) {
-    case S_deny:
-	if (session->user->passwd[PW_LOGIN] == &passwd_deny_dflt)
-	    break;
-	*hint = hint_denied;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    case S_error:
-	*hint = hint_error;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    case S_mavis:
-	*hint = hint_backend_error;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    default:
-	break;
-    }
+    if (S_deny == lookup_and_set_user(session, info))
+	goto done;
 
     set_mfa(session);
-    if (session->want_mfa == BISTATE_YES) {
-	*hint = hint_denied_by_acl;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    }
 
-    /*
-     * Use the login credential when configured. A user with only
-     * "password pap = clear" has no login credential, so fall back to the
-     * PAP slot; set_pwdat() resolves "password pap = login" to PW_LOGIN.
-     */
-    set_pwdat(session, &pwdat, &pw_ix);
-    if (pwdat == &passwd_deny_dflt) {
-	pw_ix = PW_PAP;
+#ifdef WITH_CRYPTO
+    u_char nt_hash[MSCHAP_NT_HASH_LEN];
+    int nt_hash_set = 0;
+#endif
+
+    enum hint_enum hint = hint_nosuchuser;
+
+    if (rd->type == S_pap) {
+	struct pwdat *pwdat = NULL;
+	enum pw_ix pw_ix = PW_PAP; // FIXME -- this is debatable, do_radius_login() uses PW_LOGIN here, but this breaks the curren tests
+	if (query_mavis_info_login(session, eap_ttls_authorize))
+	    return;
 	set_pwdat(session, &pwdat, &pw_ix);
+	if (refuse_rad_session(session, info, pw_ix))
+	    goto done;
+	if (query_mavis_auth_login(session, eap_ttls_authorize, pw_ix))
+	    return;
+	if (session->user)
+	    res = check_access(session, pwdat, session->password, &hint, &resp);
+    } else if (rd->type == S_chap) {
+	if (query_mavis_info_chap(session, eap_ttls_authorize))
+	    return;
+	if (refuse_rad_session(session, info, PW_CHAP))
+	    goto done;
+	if (query_mavis_chap_login(session, eap_ttls_authorize, PW_CHAP))
+	    return;
+	chap_helper(session, &res, &hint, &resp);
+    } else if (rd->type == S_mschap || rd->type == S_mschapv2) {
+	if (query_mavis_info_mschap(session, eap_ttls_authorize))
+	    return;
+	if (refuse_rad_session(session, info, PW_MSCHAP))
+	    goto done;
+	if (query_mavis_mschap_login(session, eap_ttls_authorize, PW_MSCHAP))
+	    return;
+	mschap_helper(session, &res, &hint, &resp, nt_hash, &nt_hash_set);
     }
 
-    if (!pwdat) {
-	*hint = hint_nopass;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
+    if (res == S_error) {
+	// Backend failure.
+	report_auth(session, info, hint, res);
+	goto done;
     }
 
-    switch (pwdat->type) {
-    case S_mavis:
-	/* MAVIS-only credential: no challenge is possible in EAP-TTLS. */
-	*hint = hint_backend_error;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    case S_error:
-	*hint = hint_error;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    case S_deny:
-	*hint = hint_denied;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    case S_unknown:
-	*hint = hint_nopass;
-	report_auth(session, "radius eap-ttls pap login", *hint, S_deny);
-	return S_deny;
-    default:
-	break;
+    if (res == S_permit && session->profile) {
+	session->debug |= session->profile->debug;
+	res = author_eval_profile(session, session->profile, session->ctx->realm->script_profile_parent_first);
+	if (res != S_permit) {
+	    res = S_deny;
+	    hint = hint_denied_by_acl;
+	}
     }
 
-    res = check_access(session, pwdat, (char *) password, hint, resp);
-    if (res == S_permit && session->profile)
-	res = author_eval_profile(session, session->profile,
-				  session->ctx->realm->script_profile_parent_first);
+#ifdef WITH_CRYPTO
+    set_mschap_attributes(session, res, nt_hash_set, nt_hash, 1);
+#endif
 
-    // as in eap_authorize(): a regex match error or malformed backend data fails the login; eap.c caches the result
-    if (session->bad_backend_data)
-	res = S_deny;
-    // as in eap_identity_authorize_final(): the reply has all configured attributes
-    if (res == S_permit && session->radius_data && session->radius_data->attr_dropped) {
-	report(session, LOG_ERR, ~0, "user %s: the Access-Accept does not have all configured attributes, access is rejected",
-	       session->username.txt);
-	*hint = hint_denied_profile;
-	res = S_deny;
-    }
+    rad_accept_check(session, &res, &hint, &resp);
+    if (init_rad_mfa_eap(session, &res, info, hint, resp))
+	return;
 
-    report_auth(session, "radius eap-ttls pap login", *hint, res);
-    return res;
+    report_auth(session, info, hint, res);
+done:
+    session->mavisauth_res = res;
+    session->resumefn(session);
 }
 #endif				/* WITH_SSL */
 
@@ -1686,7 +1632,7 @@ static void do_chpass(tac_session *session)
     if (!session->password && session->authen_data->msg) {
 	session->password = session->authen_data->msg;
 	session->authen_data->msg = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
     if (!session->password) {
@@ -1704,7 +1650,7 @@ static void do_chpass(tac_session *session)
     if (!session->password_new && session->authen_data->msg) {
 	session->password_new = session->authen_data->msg;
 	session->authen_data->msg = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
 
@@ -1871,7 +1817,7 @@ static void do_enable_login(tac_session *session)
     if (session->authen_data->msg) {
 	session->password = session->authen_data->msg;
 	session->authen_data->msg = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
 
@@ -1935,7 +1881,7 @@ static void do_enable_augmented(tac_session *session)
     }
 
     // after the device script: the password ACL can read its label
-    if (password_requirements_failed(session, info))
+    if (password_requirements_failed(session, info, NULL))
 	return;
 
     if (query_mavis_info_login(session, do_enable_augmented))
@@ -2082,7 +2028,7 @@ static void do_ascii_login(tac_session *session)
 	if (session->authen_data->msg) {
 	    session->password = session->authen_data->msg;
 	    session->authen_data->msg = NULL;
-	    if (password_requirements_failed(session, info))
+	    if (password_requirements_failed(session, info, NULL))
 		return;
 	}
 
@@ -2195,7 +2141,7 @@ static void do_enable_getuser(tac_session *session)
     if (session->authen_data->msg) {
 	session->password = session->authen_data->msg;
 	session->authen_data->msg = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
 
@@ -2222,16 +2168,6 @@ static void do_enable_getuser(tac_session *session)
 }
 
 #ifdef WITH_CRYPTO
-#define MSCHAP_TAC_PRE_LEN 1
-#define MSCHAP_RAD_PRE_LEN 2
-#define MSCHAPv1_CHALLENGE_LEN 8
-#define MSCHAPv2_CHALLENGE_LEN 16
-#define MSCHAP_LM_RESPONSE_LEN 24
-#define MSCHAP_NT_RESPONSE_LEN 24
-#define MSCHAP_TAC_RESPONSE_LEN 49
-#define MSCHAP_RAD_RESPONSE_LEN 50
-#define MSCHAP_NT_HASH_LEN 16
-
 /* 0: out is set. DES can be missing, e.g. without the OpenSSL 3 legacy provider. */
 static int mschap_desencrypt(u_char *in, u_char key[7], u_char out[8])
 {
@@ -2408,7 +2344,7 @@ static void do_mschapv1(tac_session *session)
     send_authen_reply(session, TAC_PLUS_AUTHEN_STATUS_FAIL, NULL, 0, NULL, 0, 0);
 }
 
-static void mschapv2_challenghash(u_char peer_challenge[MSCHAPv2_CHALLENGE_LEN], u_char auth_challenge[MSCHAPv2_CHALLENGE_LEN], char *username,
+void mschapv2_challengehash(u_char peer_challenge[MSCHAPv2_CHALLENGE_LEN], u_char auth_challenge[MSCHAPv2_CHALLENGE_LEN], char *username,
 				  u_char out[MSCHAPv1_CHALLENGE_LEN])
 {
     uint8_t digest[SHA_DIGEST_LENGTH];
@@ -2432,7 +2368,7 @@ static void do_mschapv2(tac_session *session)
 	// The peer challenge is the first MSCHAPv2_CHALLENGE_LEN bytes of the response.
 	// session->mschap.nt_response is still NULL here; it is set a few lines below.
 	// (The RADIUS path in this file already passes the response pointer, with that comment.)
-	mschapv2_challenghash(response, session->mschap.challenge, session->username.txt, chal);
+	mschapv2_challengehash(response, session->mschap.challenge, session->username.txt, chal);
 	session->mschap.challenge = chal;
 	session->mschap.challenge_len = MSCHAPv1_CHALLENGE_LEN;
 	session->mschap.nt_response = response + MSCHAP_LM_RESPONSE_LEN;
@@ -2454,7 +2390,7 @@ static void do_login(tac_session *session)
     if (session->authen_data->data) {
 	session->password = (char *) session->authen_data->data;
 	session->authen_data->data = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
 
@@ -2494,7 +2430,7 @@ static void do_pap(tac_session *session)
     if (session->authen_data->data) {
 	session->password = (char *) session->authen_data->data;
 	session->authen_data->data = NULL;
-	if (password_requirements_failed(session, info))
+	if (password_requirements_failed(session, info, NULL))
 	    return;
     }
 
@@ -3312,180 +3248,11 @@ static void mppe_add_key(tac_session *session, u_char *masterkey, u_char attribu
 
     rad_add_mppe_key(session, key, 16, attribute);
 }
-#endif
 
-static void do_radius_login(tac_session *session)
+static void set_mschap_attributes(tac_session *session, enum token res, int nt_hash_set, u_char nt_hash[MSCHAP_NT_HASH_LEN], int eap)
 {
-    enum token res = S_deny;
-    enum hint_enum hint = hint_nosuchuser;
-    char *info = "radius login";
-
-    if (!session->username.txt) {
-	report_auth(session, info, hint_denied, res);
-	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, NULL);
-	return;
-    }
     struct radius_data *rd = session->radius_data;
-    if (rd->type == S_unknown) {
-	size_t pw_len = 0;
-	int pw_res = (session->ctx->radius_1_1 ? rad_get(rd->pak_in, session->mem, -1, RADIUS_A_USER_PASSWORD, S_string_keyword, &session->password,
-							 &pw_len) : rad_get_password(session, &session->password, &pw_len));
-	if (pw_res < 0)
-	    hint = hint_nopass;
-	else if (pw_res > 0)
-	    hint = hint_badsecret;
-	else {
-	    wipe_at_end(session, session->password, pw_len);
-	    rd->type = S_pap;
-	}
-    }
-
-    if (rd->type == S_unknown) {
-	if (!rad_get(rd->pak_in, session->mem, -1, RADIUS_A_CHAP_PASSWORD, S_octets, &session->chap.response, &session->chap.response_len)
-	    && session->chap.response_len == 1 + MD5_LEN) {
-	    session->chap.pppid = session->chap.response[0];
-	    session->chap.response++;
-	    session->chap.response_len--;
-	    if (rad_get(rd->pak_in, session->mem, -1, RADIUS_A_CHAP_CHALLENGE, S_octets, &session->chap.challenge, &session->chap.challenge_len)) {
-		if (session->ctx->radius_1_1 == BISTATE_NO) {
-		    session->chap.challenge = rd->pak_in->authenticator;
-		    session->chap.challenge_len = 16;
-		}
-	    }
-	    if (session->chap.challenge_len)
-		rd->type = S_chap;
-	}
-    }
-#ifdef WITH_CRYPTO
-    if (rd->type == S_unknown) {
-	u_char *s;
-	size_t s_len;
-	if (!rad_get
-	    (rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_CHALLENGE, S_octets, &session->mschap.challenge, &session->mschap.challenge_len)
-	    && (session->mschap.challenge_len == MSCHAPv1_CHALLENGE_LEN)
-	    && !rad_get(rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_RESPONSE, S_octets, &s,
-			&s_len) && (s_len == MSCHAP_RAD_RESPONSE_LEN)) {
-	    rd->type = S_mschap;
-	    session->mschap.version = 1;
-	    session->mschap.ident = s[0];
-	    session->mschap.nt_response = s + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN;
-	}
-    }
-
-    if (rd->type == S_unknown) {
-	u_char *s;
-	size_t s_len;
-	if (!rad_get
-	    (rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_CHALLENGE, S_octets, &session->mschap.challenge, &session->mschap.challenge_len)
-	    && (session->mschap.challenge_len == MSCHAPv2_CHALLENGE_LEN)
-	    && !rad_get(rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP2_RESPONSE, S_octets, &s,
-			&s_len) && (s_len == MSCHAP_RAD_RESPONSE_LEN)) {
-	    rd->type = S_mschap;
-	session->mschap.challenge_len = MSCHAPv1_CHALLENGE_LEN;
-	    session->mschap.version = 2;
-	    session->mschap.ident = s[0];
-	    session->mschap.nt_response = s + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN;
-	    mschapv2_challenghash(s + MSCHAP_RAD_PRE_LEN /* peer challenge */ , session->mschap.challenge, session->username.txt, session->mschap.challenge);
-	}
-    }
-#endif
-
-    if ((rd->type == S_unknown) && (session->service_type == RADIUS_V_SERVICE_TYPE_AUTHORIZE_ONLY))
-	    rd->type = S_authorization;
-
-    if (rd->type == S_pap)
-	info = "radius pap login";
-    else if (rd->type == S_chap)
-	info = "radius chap login";
-    else if (rd->type == S_mschap)
-	info = session->mschap.version == 1 ? "radius mschap login" : "radius mschapv2 login";
-
-    if (rd->type == S_unknown) {
-	report_auth(session, info, hint, res);
-	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, NULL);
-	return;
-    }
-    if (rd->type == S_pap && password_requirements_failed(session, info))
-	return;
-
-    if (set_rad_user(session, info))
-	return;
-
-    char *resp = NULL;
-
-#ifdef WITH_CRYPTO
-    u_char nt_hash[MSCHAP_NT_HASH_LEN];
-    int nt_hash_set = 0;
-#endif
-    if (rd->type == S_pap) {
-	if (query_mavis_info_login(session, do_radius_login))
-	    return;
-	enum pw_ix pw_ix = PW_LOGIN;	// PW_PAP?
-	struct pwdat *pwdat = NULL;
-	set_pwdat(session, &pwdat, &pw_ix);
-	if (refuse_rad_session(session, info, pw_ix))
-	    return;
-	if (query_mavis_auth_login(session, do_radius_login, pw_ix))
-	    return;
-	// check_access() checks the account dates and keeps a backend error
-	if (session->user)
-	    res = check_access(session, pwdat, session->password, &hint, &resp);
-    } else if (rd->type == S_chap) {
-	if (query_mavis_info_chap(session, do_radius_login))
-	    return;
-	if (refuse_rad_session(session, info, PW_CHAP))
-	    return;
-	if (query_mavis_chap_login(session, do_radius_login, PW_CHAP))
-	    return;
-	chap_helper(session, &res, &hint, &resp);
-    }
-#ifdef WITH_CRYPTO
-    else if (rd->type == S_mschap) {
-	if (query_mavis_info_mschap(session, do_radius_login))
-	    return;
-	if (refuse_rad_session(session, info, PW_MSCHAP))
-	    return;
-	if (query_mavis_mschap_login(session, do_radius_login, PW_MSCHAP))
-	    return;
-	mschap_helper(session, &res, &hint, &resp, nt_hash, &nt_hash_set);
-    }
-#endif
-    else if (rd->type == S_authorization) {
-	info = "radius authorize-only";
-	if (query_mavis_info(session, do_radius_login, PW_LOGIN))
-	    return;
-	if (refuse_rad_session(session, info, PW_LOGIN))
-	    return;
-	if (session->user) {
-	    session->mavisauth_res = S_permit;
-	    res = check_access(session, NULL, NULL, &hint, &resp);
-	    user_expiry_check(&res, session->user, &hint);
-	}
-    }
-
-    if (res == S_error) {
-	// Backend failure.
-	report_auth(session, info, hint, res);
-	rad_send_error(session, RADIUS_V_ERROR_CAUSE_RESOURCES_UNAVAILABLE);
-	return;
-    }
-
-    if (res == S_permit && session->profile) {
-	session->debug |= session->profile->debug;
-	res = author_eval_profile(session, session->profile, session->ctx->realm->script_profile_parent_first);
-
-	if (res != S_permit) {
-	    report(session, LOG_DEBUG, DEBUG_AUTHOR_FLAG, "user %s realm %s denied by ACL", session->username.txt, session->ctx->realm->name.txt);
-	    res = S_deny;
-	    resp = eval_log_format(session, session->ctx, NULL, li_denied_by_acl, io_now.tv_sec, NULL);
-	}
-    }
-
-    if (!resp)
-	resp = session->user_msg.txt;
-
-#ifdef WITH_CRYPTO
-    if (rd->type == S_mschap && session->mschap.version == 2 && res == S_permit && rd->key && nt_hash_set) {
+    if (rd->type == S_mschapv2 && res == S_permit && rd->key && nt_hash_set) {
 	size_t data_len = session->radius_data->data_len;
 	u_char *data = session->radius_data->data + data_len;
 	u_char *data_end = session->radius_data->data + sizeof(session->radius_data->data);
@@ -3500,21 +3267,26 @@ static void do_radius_login(tac_session *session)
 	    MD4Final(nt_hashhash, &md4_ctx);
 	}
 
-
 	// MS-CHAP2-Success: 1 + 1 + 4 + 45 = 51
 	if ((size_t) (data_end - data) >= 51 + RADIUS_HDR_SIZE + rad_ma_reserve(session)) {
-	    *data++ = RADIUS_A_VENDOR_SPECIFIC;
-	    *data++ = 51;
-	    data = set_uint(data, RADIUS_VID_MICROSOFT, 4);
-	    *data++ = RADIUS_A_MS_CHAP2_SUCCESS;
-	    *data++ = 45;
-	    data_len += 8;
-	    *data++ = session->mschap.ident;
-	    data_len++;
-	    *data++ = 'S';
-	    data_len++;
-	    *data++ = '=';
-	    data_len++;
+	    if (!eap) {
+		*data++ = RADIUS_A_VENDOR_SPECIFIC;
+		*data++ = 51;
+		data = set_uint(data, RADIUS_VID_MICROSOFT, 4);
+		*data++ = RADIUS_A_MS_CHAP2_SUCCESS;
+		*data++ = 45;
+		data_len += 8;
+		*data++ = session->mschap.ident;
+		data_len++;
+		*data++ = 'S';
+		data_len++;
+		*data++ = '=';
+		data_len++;
+	    } else {
+		session->mschap.auth_response = mem_alloc(session->mem, 43);
+		session->mschap.auth_response[0] = 'S';
+		session->mschap.auth_response[1] = '=';
+	    }
 
 	    u_char digest[SHA_DIGEST_LENGTH];
 
@@ -3538,10 +3310,20 @@ static void do_radius_login(tac_session *session)
 		sha1v(digest, sizeof(digest), iov, 3);
 	    }
 
+	    if (eap) {
+		char *b = session->mschap.auth_response + 2;
+		dump_hex_mschap(digest, SHA_DIGEST_LENGTH, &b);
+		return;
+	    }
 	    dump_hex_mschap(digest, SHA_DIGEST_LENGTH, (char **) &data);
 	    data_len += 40;
 	    session->radius_data->data_len = data_len;
 	}
+
+	// don't add MS-MPPE-* attributes, these will interfere with EAP
+	if (eap)
+	    return;
+
 	// MS-MPPE-Encryption-Types: 1 + 1 + 4 + 6 = 12
 	if ((size_t) (data_end - data) >= 12 + RADIUS_HDR_SIZE + rad_ma_reserve(session)) {
 	    *data++ = RADIUS_A_VENDOR_SPECIFIC;
@@ -3626,6 +3408,183 @@ static void do_radius_login(tac_session *session)
 	    mppe_add_key(session, masterkey, RADIUS_A_MS_MPPE_RECV_KEY, 2);
 	}
     }
+}
+#endif
+
+static void do_radius_login(tac_session *session)
+{
+    enum token res = S_deny;
+    enum hint_enum hint = hint_nosuchuser;
+    char *info = "radius login";
+
+    if (!session->username.txt) {
+	report_auth(session, info, hint_denied, res);
+	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, NULL);
+	return;
+    }
+    struct radius_data *rd = session->radius_data;
+    if (rd->type == S_unknown) {
+	size_t pw_len = 0;
+	int pw_res = (session->ctx->radius_1_1 ? rad_get(rd->pak_in, session->mem, -1, RADIUS_A_USER_PASSWORD, S_string_keyword, &session->password,
+							 &pw_len) : rad_get_password(session, &session->password, &pw_len));
+	if (pw_res < 0)
+	    hint = hint_nopass;
+	else if (pw_res > 0)
+	    hint = hint_badsecret;
+	else {
+	    wipe_at_end(session, session->password, pw_len);
+	    rd->type = S_pap;
+	}
+    }
+
+    if (rd->type == S_unknown) {
+	if (!rad_get(rd->pak_in, session->mem, -1, RADIUS_A_CHAP_PASSWORD, S_octets, &session->chap.response, &session->chap.response_len)
+	    && session->chap.response_len == 1 + MD5_LEN) {
+	    session->chap.pppid = session->chap.response[0];
+	    session->chap.response++;
+	    session->chap.response_len--;
+	    if (rad_get(rd->pak_in, session->mem, -1, RADIUS_A_CHAP_CHALLENGE, S_octets, &session->chap.challenge, &session->chap.challenge_len)) {
+		if (session->ctx->radius_1_1 == BISTATE_NO) {
+		    session->chap.challenge = rd->pak_in->authenticator;
+		    session->chap.challenge_len = 16;
+		}
+	    }
+	    if (session->chap.challenge_len)
+		rd->type = S_chap;
+	}
+    }
+#ifdef WITH_CRYPTO
+    if (rd->type == S_unknown) {
+	u_char *s;
+	size_t s_len;
+	if (!rad_get
+	    (rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_CHALLENGE, S_octets, &session->mschap.challenge, &session->mschap.challenge_len)
+	    && (session->mschap.challenge_len == MSCHAPv1_CHALLENGE_LEN)
+	    && !rad_get(rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_RESPONSE, S_octets, &s,
+			&s_len) && (s_len == MSCHAP_RAD_RESPONSE_LEN)) {
+	    rd->type = S_mschap;
+	    session->mschap.version = 1;
+	    session->mschap.ident = s[0];
+	    session->mschap.nt_response = s + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN;
+	}
+    }
+
+    if (rd->type == S_unknown) {
+	u_char *s;
+	size_t s_len;
+	if (!rad_get
+	    (rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP_CHALLENGE, S_octets, &session->mschap.challenge, &session->mschap.challenge_len)
+	    && (session->mschap.challenge_len == MSCHAPv2_CHALLENGE_LEN)
+	    && !rad_get(rd->pak_in, session->mem, RADIUS_VID_MICROSOFT, RADIUS_A_MS_CHAP2_RESPONSE, S_octets, &s,
+			&s_len) && (s_len == MSCHAP_RAD_RESPONSE_LEN)) {
+	    rd->type = S_mschapv2;
+	    session->mschap.challenge_len = MSCHAPv1_CHALLENGE_LEN;
+	    session->mschap.version = 2;
+	    session->mschap.ident = s[0];
+	    session->mschap.nt_response = s + MSCHAP_RAD_PRE_LEN + MSCHAP_LM_RESPONSE_LEN;
+	    mschapv2_challengehash(s + MSCHAP_RAD_PRE_LEN /* peer challenge */ , session->mschap.challenge, session->username.txt, session->mschap.challenge);
+	}
+    }
+#endif
+
+    if ((rd->type == S_unknown) && (session->service_type == RADIUS_V_SERVICE_TYPE_AUTHORIZE_ONLY))
+	    rd->type = S_authorization;
+
+    if (rd->type == S_pap)
+	info = "radius pap login";
+    else if (rd->type == S_chap)
+	info = "radius chap login";
+    else if (rd->type == S_mschap)
+	info = "radius mschap login";
+    else if (rd->type == S_mschapv2)
+	info = "radius mschapv2 login";
+
+    if (rd->type == S_unknown) {
+	report_auth(session, info, hint, res);
+	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_REJECT, NULL);
+	return;
+    }
+    if (rd->type == S_pap && password_requirements_failed(session, info, NULL))
+	return;
+
+    if (set_rad_user(session, info))
+	return;
+
+    char *resp = NULL;
+
+#ifdef WITH_CRYPTO
+    u_char nt_hash[MSCHAP_NT_HASH_LEN];
+    int nt_hash_set = 0;
+#endif
+    if (rd->type == S_pap) {
+	if (query_mavis_info_login(session, do_radius_login))
+	    return;
+	enum pw_ix pw_ix = PW_LOGIN;	// PW_PAP?
+	struct pwdat *pwdat = NULL;
+	set_pwdat(session, &pwdat, &pw_ix);
+	if (refuse_rad_session(session, info, pw_ix))
+	    return;
+	if (query_mavis_auth_login(session, do_radius_login, pw_ix))
+	    return;
+	// check_access() checks the account dates and keeps a backend error
+	if (session->user)
+	    res = check_access(session, pwdat, session->password, &hint, &resp);
+    } else if (rd->type == S_chap) {
+	if (query_mavis_info_chap(session, do_radius_login))
+	    return;
+	if (refuse_rad_session(session, info, PW_CHAP))
+	    return;
+	if (query_mavis_chap_login(session, do_radius_login, PW_CHAP))
+	    return;
+	chap_helper(session, &res, &hint, &resp);
+    }
+#ifdef WITH_CRYPTO
+    else if (rd->type == S_mschap || rd->type == S_mschapv2) {
+	if (query_mavis_info_mschap(session, do_radius_login))
+	    return;
+	if (refuse_rad_session(session, info, PW_MSCHAP))
+	    return;
+	if (query_mavis_mschap_login(session, do_radius_login, PW_MSCHAP))
+	    return;
+	mschap_helper(session, &res, &hint, &resp, nt_hash, &nt_hash_set);
+    }
+#endif
+    else if (rd->type == S_authorization) {
+	info = "radius authorize-only";
+	if (query_mavis_info(session, do_radius_login, PW_LOGIN))
+	    return;
+	if (refuse_rad_session(session, info, PW_LOGIN))
+	    return;
+	if (session->user) {
+	    session->mavisauth_res = S_permit;
+	    res = check_access(session, NULL, NULL, &hint, &resp);
+	    user_expiry_check(&res, session->user, &hint);
+	}
+    }
+
+    if (res == S_error) {
+	// Backend failure.
+	report_auth(session, info, hint, res);
+	rad_send_error(session, RADIUS_V_ERROR_CAUSE_RESOURCES_UNAVAILABLE);
+	return;
+    }
+
+    if (res == S_permit && session->profile) {
+	session->debug |= session->profile->debug;
+	res = author_eval_profile(session, session->profile, session->ctx->realm->script_profile_parent_first);
+
+	if (res != S_permit) {
+	    report(session, LOG_DEBUG, DEBUG_AUTHOR_FLAG, "user %s realm %s denied by ACL", session->username.txt, session->ctx->realm->name.txt);
+	    res = S_deny;
+	    resp = eval_log_format(session, session->ctx, NULL, li_denied_by_acl, io_now.tv_sec, NULL);
+	}
+    }
+
+    if (!resp)
+	resp = session->user_msg.txt;
+
+#ifdef WITH_CRYPTO
+    set_mschap_attributes(session, res, nt_hash_set, nt_hash, 0);
 #endif
 
     rad_accept_check(session, &res, &hint, &resp);
