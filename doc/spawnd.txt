@@ -2,7 +2,7 @@ spawnd
 
 Marc Huber
 
-   $Id: ed6a9ae32af9bc1b83a15319b9ab00cc4583695c $
+   $Id: 9d7803ed0fa69861a6f1045aed4433a32a2c04f9 $
      __________________________________________________________
 
    Table of Contents
@@ -721,10 +721,43 @@ plus.plist
 8.3.1. Init scripts
 
    The distribution comes with a couple of System V style init
-   scripts, e.g. tac_plus/doc/etc_init.d_tac_plus. Copy this
-   script to a location appropriate to your system (e.g.
-   /etc/init.d/tac_plus and create the relevant symbolic or
+   scripts, e.g. tac_plus/extra/etc_init.d_tac_plus. Copy this
+   script with mode 0755 to a location appropriate to your system
+   (e.g. /etc/init.d/tac_plus and create the relevant symbolic or
    hardlinks. See your systems documentation for details.
+
+   The init scripts set the core file limit to 0 (ulimit -c),
+   because core files can hold keys and passwords. The variable
+   CORELIMIT sets the value: 0 or unlimited. For other values, the
+   script stops with an error. If you set coredump directory, set
+   CORELIMIT=unlimited in the file that the script reads at the
+   start (for example /etc/default/tacplus-tac_plus). A new value
+   applies at the next start of the script: it sets the limit,
+   checks the configuration, and then stops the running daemon and
+   starts it again. restart and reload only send SIGHUP, and the
+   daemon keeps its limit.
+
+   If the init scripts run as root and the setpriv program of
+   util-linux is available, the init scripts of tac_plus-ng and
+   tac_plus run the configuration check and the daemon with
+   setpriv --bounding-set at start. Then the daemon keeps only the
+   capabilities in the variable CAPS: by default
+   net_bind_service,setuid,setgid,net_raw,dac_override,chown,audit
+   _write (the tac_plus-ng documentation, "Running with fewer
+   privileges", tells why). Set CAPS in the file that the script
+   reads at the start, as a list with commas, or set CAPS=all to
+   start the daemon without this limit. For other values, and for
+   a name that setpriv does not know, the script stops with an
+   error before it stops a running daemon. Root without
+   CAP_SETPCAP (for example in a container) cannot limit the
+   capabilities: then the script also stops with an error, and you
+   must set CAPS=all. With userid or groupid, keep setuid and
+   setgid in CAPS: the configuration check does not change the
+   user, so it cannot find this error. The setpriv program of
+   BusyBox cannot set the capabilities: without the setpriv
+   program of util-linux, the script starts the daemon without
+   this limit. The init scripts of ftpd and tcprelay have
+   CAPS=all.
      __________________________________________________________
 
 8.3.2. launchd
@@ -749,8 +782,16 @@ w.apple.com/DTDs/PropertyList-1.0.dtd">
     </array>
     <key>KeepAlive</key>
         <dict> <key>NetworkState</key> <true/> </dict>
+    <key>SoftResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
+    <key>HardResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
 </dict>
 </plist>
+
+   The Core resource limits set the core file limit to 0, because
+   core files can hold keys and passwords. If you set coredump
+   directory, set higher limits.
 
    Then tell launchd about this configuration:
 # sudo launchctl load -w /Library/LaunchDaemons/de.pro-bono-publico.tac_
@@ -774,6 +815,9 @@ ExecStart=/usr/local/sbin/tac_plus -f /usr/local/etc/tac_plus.cfg
 KillMode=process
 Restart=always
 ExecReload=/bin/kill -HUP $MAINPID
+LimitCORE=0
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_NET
+_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_AUDIT_WRITE
 
 [Install]
 WantedBy=multi-user.target
@@ -782,6 +826,17 @@ WantedBy=multi-user.target
    the service:
 # sudo systemctl enable tac_plus.service
 # sudo systemctl start tac_plus.service
+
+   LimitCORE=0 stops the core files that the kernel writes to a
+   file, because core files can hold keys and passwords. A
+   kernel.core_pattern that sends cores to a program (for example
+   systemd-coredump) has its own settings. If you set coredump
+   directory, set LimitCORE=infinity. CapabilityBoundingSet= keeps
+   only the capabilities that the daemon needs. The units in
+   tac_plus/extra/ and tac_plus-ng/extra/ also have more options
+   that limit the daemon, as comments. The section "Running with
+   fewer privileges" of the tac_plus-ng manual tells how to use
+   them.
      __________________________________________________________
 
 9. Copyrights and Acknowledgements

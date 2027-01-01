@@ -46,7 +46,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tactest.daemon import binary, sanitizer_env
+from tactest.daemon import binary, run_marked, sanitizer_env
 
 SPAWND = "id = spawnd { listen { port = 4949 } }\n"
 GOOD = SPAWND + "id = tac_plus-ng { device localhost { address = 127.0.0.0/8 key = test } }\n"
@@ -77,9 +77,8 @@ def parse(text, stack_limit=None):
         path = os.path.join(tmp, "tac_plus-ng.cfg")
         with open(path, "w") as f:
             f.write(text)
-        p = subprocess.run([binary(), "-P", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           stdin=subprocess.DEVNULL, timeout=60, env=sanitizer_env(), preexec_fn=preexec)
-        return p.returncode, p.stdout.decode("utf-8", "replace")
+        code, out = run_marked([binary(), "-P", path], 60, sanitizer_env(), stderr=subprocess.STDOUT, preexec_fn=preexec)
+        return code, out.decode("utf-8", "replace")
 
 
 class ParseOnlyExitCode(unittest.TestCase):

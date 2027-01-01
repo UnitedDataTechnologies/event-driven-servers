@@ -120,7 +120,7 @@ class HintMixin:
         closes=True (the daemon refuses the request and can close without an answer).
         """
         self._ports = set()
-        offset = self.daemon.log_size("connection")
+        offset = self.daemon.log_end("connection")
         error = None
         try:
             client()
@@ -265,7 +265,7 @@ class ConnectionLogHint(HintMixin, DaemonTestCase):
             earlier.close()
             self.daemon.wait_log("connection", stop, offset=offset)
             request()
-        offset = self.daemon.log_size("connection")
+        offset = self.daemon.log_end("connection")
         self.assertEqual(self.stop_hint(client, closes=True), "key mismatch")
 
 

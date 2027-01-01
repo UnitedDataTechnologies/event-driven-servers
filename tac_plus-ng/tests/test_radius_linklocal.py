@@ -127,7 +127,7 @@ class LinkLocalBase(DaemonTestCase):
         s.sendto(req.encode(SECRET, message_authenticator=True), (SERVER, port, 0, socket.if_nametoindex(device)))
         try:
             data, sender = s.recvfrom(65535)
-        except socket.timeout:
+        except TimeoutError:
             self.fail("no reply for the client on %s" % device)
         # a connected RADIUS client takes a reply only from the address and port it sent to
         self.assertEqual((sender[0].split("%")[0], sender[1], sender[3]), (SERVER, port, socket.if_nametoindex(device)))
@@ -183,7 +183,7 @@ class LinkLocalQueue(LinkLocalBase):
             try:
                 r = radius.Packet.decode(s.recvfrom(65535)[0])
                 got.append((device, r.code_name, r.identifier == req.identifier))
-            except socket.timeout:
+            except TimeoutError:
                 got.append((device, None, False))
         return got
 

@@ -17,7 +17,7 @@ import time
 import unittest
 import unittest.mock
 
-from tactest import (LINUX, DaemonTestCase, blocked_wchan, features, needs_loopback_net, needs_udp_diag,
+from tactest import (LINUX, DaemonTestCase, blocked_wchan, features, needs_epoll, needs_loopback_net, needs_udp_diag,
                      needs_unix_diag, needs_wchan, radius, tls, wchan)
 from tactest.daemon import (READY_TIMEOUT, cpu_seconds, free_udp_port, sanitizers, sigstop,
                             udp_queues_by_inode, udp_sockets, unix_socket)
@@ -615,6 +615,7 @@ class UserLimit(DaemonTestCase):
         before, after = self.served_after_the_worker_ends(d, clients)
         self.assertEqual((before, after, d.proc.poll()), (2, [{0}, {1}, {2}, {3}], None))
 
+    @needs_epoll
     def test_no_slot_at_all(self):
         """"users max = 0": spawnd turns the UDP listener off (epoll) and does not read it again and again."""
         with unittest.mock.patch.dict(os.environ, {"IO_POLL_MECHANISM": "4"}):
@@ -904,7 +905,7 @@ class FirstFlightRelay:
 class DtlsClientHelloInMoreDatagrams(test_tls.TlsTestCase):
     """A ClientHello in 2 or 3 datagrams: spawnd gives them to the worker together, and the worker reads them all.
 
-    DTLS 1.3 with the default key share of OpenSSL 4.1 (X25519MLKEM768) is 2 datagrams at a path MTU of 1280. A
+    DTLS 1.3 with the key share of X25519MLKEM768 is 2 datagrams at a path MTU of 1280. A
     DTLS 1.2 ClientHello with all cipher suites is 2 datagrams at an MTU of 256, and 3 with a long server name.
     """
 
@@ -941,9 +942,13 @@ class DtlsClientHelloInMoreDatagrams(test_tls.TlsTestCase):
         self.assertEqual(self.login("-dtls1_2", ["-mtu", "256"]), ("Access-Accept", 2, 1))
 
     def test_dtls13_two_datagrams(self):
+        """The key share of X25519MLKEM768 makes the two datagrams, not the default groups of the client."""
         if "dtls1.3" not in features() or not tls.dtls_client_available("-dtls1_3"):
             self.skipTest("no DTLS 1.3 in tac_plus-ng or in openssl s_client")
-        self.assertEqual(self.login("-dtls1_3", ["-mtu", "1280"]), ("Access-Accept", 2, 1))
+        if not tls.client_has_group("X25519MLKEM768"):
+            self.skipTest("openssl s_client has no group X25519MLKEM768")
+        self.assertEqual(self.login("-dtls1_3", ["-mtu", "1280", "-groups", test_tls.MLKEM_GROUPS]),
+                         ("Access-Accept", 2, 1))
 
     @needs_loopback_net
     def test_plain_radius_behind_a_short_dtls_record(self):

@@ -64,7 +64,7 @@ class ArgsLogBytes(DaemonTestCase):
         self.assertRegex(line, rb"^[\x20-\x7e]* ARGS [\x20-\x7e]* END$", line)
 
     def radius_line(self, value):
-        offset = self.daemon.log_size("radargs")
+        offset = self.daemon.log_end("radargs")
         c = self.radius(SECRET, source=NAS)
         r = c.access_request("alice", "alicepw", message_authenticator=True,
                              attributes=[(CALLING_STATION_ID, value), (NAS_IDENTIFIER, b"after")])
@@ -92,7 +92,7 @@ class ArgsLogBytes(DaemonTestCase):
 
     def test_tacacs_argument_with_nul_is_escaped(self):
         """Control: the TACACS+ arguments already had escapes."""
-        offset = self.daemon.log_size("tacargs")
+        offset = self.daemon.log_end("tacargs")
         r = self.connect().author("alice", [b"service=shell", b"cmd=show", b"cmd-arg=\0\x07ops", b"cmd-arg=after"])
         self.assertIn(r.status_name, ("PASS_ADD", "PASS_REPL"), r)
         line = self.log_line("tacargs", offset, " cmd-arg=after END")

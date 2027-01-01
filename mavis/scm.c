@@ -40,6 +40,9 @@ int scm_send_msg(int sock, struct scm_data *sd, int fd)
     case SCM_UDPRETURN:
 	vector.iov_len = sizeof(struct scm_data_udpreturn) + ((struct scm_data_udpreturn *) sd)->data_len;
 	break;
+    case SCM_LISTENER:
+	vector.iov_len = sizeof(struct scm_data_listener);
+	break;
     default:
 	vector.iov_len = sizeof(struct scm_data);
     }
@@ -288,6 +291,9 @@ int fakescm_send_msg(int sock __attribute__((unused)), struct scm_data *sd, int 
 	break;
     case SCM_UDPUSER:		// the worker counted the user of a DTLS handshake after its cookie
 	spawnd_users_limit();
+	break;
+    case SCM_DYING:
+	spawnd_close_listeners();
 	break;
     case SCM_MAX:
 	common_data.users_max = common_data.users_max_total = ((struct scm_data *) sd)->count;

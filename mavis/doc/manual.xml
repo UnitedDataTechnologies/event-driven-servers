@@ -668,6 +668,18 @@ expire FTP = 0</screen>
         writing custom modules, as external authentication programs may be
         implemented as easy-to-deploy Perl programs. Plus, you're likely to
         get get parallelism for free.</para>
+        <para>The memory of a backend holds passwords. Without <literal>coredump directory</literal> in the
+        configuration of the daemon, the module starts each backend with a core file size limit
+        (<literal>RLIMIT_CORE</literal>) of 0, for the soft limit and for the hard limit, and with the environment
+        variable <literal>MAVIS_NODUMP=1</literal>. On Linux, with this variable, the C backends
+        (<literal>ldapmavis-mt</literal>, <literal>pammavis</literal>, <literal>pammavis-mt</literal>,
+        <literal>radmavis</literal>, <literal>radmavis-mt</literal>) and the Python backends
+        (<literal>mavis.py</literal>) clear their dumpable flag (<literal>prctl(PR_SET_DUMPABLE)</literal>) at their
+        start. The Python backends need the <literal>ctypes</literal> module for this. Then the kernel writes no core
+        file for them, also not to a program in <literal>kernel.core_pattern</literal>. Other processes of the same
+        user cannot read their memory. The Perl backends keep the flag. With <literal>coredump directory</literal>, a
+        backend gets the limits of the daemon process, no <literal>MAVIS_NODUMP</literal>, and keeps the flag. The
+        <emphasis>external-mt</emphasis> module does the same.</para>
         <para>A program writes the list attributes (<literal>TACMEMBER</literal>, <literal>MEMBEROF</literal>,
         <literal>SSHKEY</literal>, <literal>SSHKEYHASH</literal> and <literal>SSHKEYID</literal>) as a comma separated
         list of values in double quotes, e.g. <literal>"admins","a \"quoted\" name"</literal>. In the quotes, put a
@@ -764,8 +776,9 @@ expire FTP = 0</screen>
         module does not start a new backend for some seconds. In that time, each request gets a backend error. A
         fallback applies if it is configured.</para>
         <para>The <emphasis>external</emphasis> module does the same when 30 of its backends exit in 30 seconds
-        before they finish their first request. Its other backends continue to answer requests: only a request that
-        needs a new backend gets a backend error.</para>
+        before they finish their first request. A backend that the module stops because it does not answer in time
+        does not count. Its other backends continue to answer requests: only a request that needs a new backend gets a
+        backend error.</para>
         <section>
           <title>Configuration directives</title>
           <para>The following configuration directives are available:</para>
@@ -814,6 +827,19 @@ expire FTP = 0</screen>
               <emphasis>Number</emphasis></para>
               <para>Set the minimum or maximum number of child processes
               (defaults: 4, 20).</para>
+            </listitem>
+            <listitem>
+              <para>
+                <literal>timeout =</literal>
+                <emphasis>Seconds</emphasis>
+              </para>
+              <para>Set the time that a child process has to answer a request. The default is 60 seconds. The
+              minimum is 1 second. The time starts when the module gives the request to the child process. If no
+              answer comes in this time, the module stops the child process (<literal>SIGKILL</literal>, which the
+              back-end cannot ignore) and starts a new one. The new child process does not get the request again. The application gets the result
+              <literal>MAVIS_TIMEOUT</literal> for the request, as from the <emphasis>remote</emphasis> module when no
+              answer comes. If the back-end waits for the user (for example, for the approval of a push
+              notification), set a time that is longer than this wait.</para>
             </listitem>
             <listitem>
               <para>
@@ -875,6 +901,19 @@ expire FTP = 0</screen>
           <title>Configuration directives</title>
           <para>The following configuration directives are available:</para>
           <itemizedlist>
+            <listitem>
+              <para>
+                <literal>timeout =</literal>
+                <emphasis>Seconds</emphasis>
+              </para>
+              <para>Set the time that the back-end has to answer a request. The default is 60 seconds. The minimum
+              is 1 second. The time starts when the module gets the request. If no answer comes in this time, the
+              application gets the result <literal>MAVIS_TIMEOUT</literal> for the request, as from the
+              <emphasis>remote</emphasis> module when no answer comes. The back-end continues to run, and the module
+              ignores an answer that comes after this time. If the back-end did not get a byte of the request in
+              this time, the request does not go to the back-end. If the back-end waits for the user (for example,
+              for the approval of a push notification), set a time that is longer than this wait.</para>
+            </listitem>
             <listitem>
               <para>
                 <literal>setenv</literal>
@@ -1369,6 +1408,7 @@ session  required       pam_opendirectory.so</screen>
               the same combination of client IP and user will be rejected. Defaults: <literal>blacklist time = 900</literal>,
 	      <literal>blacklist count = 5</literal>.</para>
               <para>The interval starts again at each failed authentication. After the interval, the module does not use the count, and the next failed authentication starts a new count. A successful authentication removes the count.</para>
+              <para>If an error prevents the module from reading the failed-login count of a request, the request fails. Examples are a process without a free file descriptor, a count file without read permission, a read error, and a count file that does not start with the count (for example an empty file). The reply contains "try again later". The module writes a message to syslog. It does not send the request to the back-end, and it does not count the refusal as a failed authentication. If the count file is missing, or if it fails the checks of the directory section below, the module sends the request to the back-end. If the back-end answers with a failed authentication and the module then cannot read the count, the module writes a message to syslog and does not change the count file.</para>
             </listitem>
             <listitem>
               <para>
@@ -1878,6 +1918,10 @@ id = ftpd {
           the <emphasis>action</emphasis>s, if any.</para>
         </listitem>
       </itemizedlist>
+      <para>Blocks in braces and the actions after <literal>if (...)</literal>
+      and after <literal>else</literal> can nest at most 4096 levels. Each of
+      them is one level, thus <literal>if (...) { ... }</literal> is two
+      levels. A script with more levels is a parse error.</para>
       <para>Syntax for <emphasis>condition</emphasis>:</para>
       <itemizedlist>
         <listitem>

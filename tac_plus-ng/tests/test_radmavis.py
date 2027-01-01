@@ -32,8 +32,9 @@ import tempfile
 import threading
 import unittest
 
-from tactest import SOURCE, DaemonTestCase, features, needs_loopback_net, prefix, radius, tls
+from tactest import LINUX, SOURCE, DaemonTestCase, features, needs_loopback_net, prefix, radius, tls
 from tactest.daemon import sanitizer_env
+from test_core_files import check_backends, known_limits
 
 RADMAVIS_MT = os.path.join(prefix(), "sbin", "radmavis-mt")
 RADMAVIS = os.path.join(prefix(), "sbin", "radmavis")
@@ -356,17 +357,21 @@ class RadmavisTestCase(DaemonTestCase):
         return self.scratch_file("radiusclient.conf", text)
 
     def start_client(self, port, template=CLIENT, dictionary=RADCLI_DICTIONARY, transport="udp", serv_type=None,
-                     options=()):
+                     options=(), coredump=True):
         """Daemon A, with the backend asking the RADIUS server on port.
 
         options: radcli options for the command line of the backend, "option=value".
+        coredump=False: no "coredump directory"; the worker is not dumpable, so the detectors that read it are off.
         """
         conf = self.radcli_conf(port, transport, dictionary, serv_type=serv_type)
         name = os.path.basename(self.BACKEND)
         args = (["group_attribute=Class"] if template in (CLIENT, CLIENT_MFA) else []) + list(options)
         module = MODULE.substitute(module="external-mt" if name == "radmavis-mt" else "external",
                                    path=self.BACKEND, name=name, conf=conf, args=" ".join(f'"{a}"' for a in args))
-        return self.start_daemon(template.substitute(module=module))
+        if coredump:
+            return self.start_daemon(template.substitute(module=module))
+        with known_limits(kw := {}):
+            return self.start_daemon(template.substitute(module=module), sockets=False, coredump=False, **kw)
 
     def start_pair(self, check_server=True, dictionary=RADCLI_DICTIONARY, transport="udp", template=CLIENT,
                    serv_type=None, options=()):
@@ -416,7 +421,20 @@ class FailedLogin:
             self.assertEqual(c.pap("rescue", "rescuepw").status_name, "FAIL")
 
 
-class RadiusTests(FailedLogin):
+class NoCoreFiles:
+    """The backend with each RADIUS client library."""
+
+    @unittest.skipUnless(LINUX, "prctl(PR_SET_DUMPABLE) and /proc are Linux only")
+    def test_backend_core_files(self):
+        """Without "coredump directory", the backend has a core file size limit of 0 and is not dumpable."""
+        r = self.responder((ACCESS_ACCEPT, [(CLASS, "netadmins")]))
+        a = self.start_client(r.port, coredump=False)
+        with a.connect() as c:
+            self.assertEqual(c.pap("alice", "alicepw").status_name, "PASS")
+        check_backends(self, a, os.path.basename(self.BACKEND), False)
+
+
+class RadiusTests(FailedLogin, NoCoreFiles):
     """Each test starts B first, then A with a radcli configuration that points at the RADIUS port of B."""
 
     def test_pap(self):
@@ -761,7 +779,7 @@ class Radmavis(RadiusTests, RadmavisTestCase):
     BACKEND = RADMAVIS
 
 
-class FreeradiusClient(FailedLogin):
+class FreeradiusClient(FailedLogin, NoCoreFiles):
     """freeradius-client has no CHALLENGE_RC: rc_auth() gives BADRESP_RC for an Access-Challenge."""
 
     LIBRARY = "freeradius-client"

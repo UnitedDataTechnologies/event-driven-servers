@@ -25,7 +25,7 @@ struct conn {
     char *name;
     int fd;
     int socket_type;		// SOCK_STREAM, SOCK_DGRAM
-    u_char tls_version;		// 0: None, 0x10: 1.0, 0x11: 1.1, 0x12, 0x13, ..., 0xff: any
+    u_char tls_version;		// 0: no TLS, 0x12: (D)TLS 1.2, 0x13: (D)TLS 1.3
     struct timeval tv;
     char *client_cert;
     char *client_key;

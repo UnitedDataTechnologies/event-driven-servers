@@ -22,7 +22,7 @@ static const char rcsid[] __attribute__((used)) = "$Id$";
 // the listeners that spawnd_accepted() turned off at the limit of users, when a user slot is free again
 void spawnd_resume_listeners(void)
 {
-    if (!spawnd_data.listeners_inactive || common_data.users_cur >= common_data.users_max_total)
+    if (spawnd_data.listeners_closed || !spawnd_data.listeners_inactive || common_data.users_cur >= common_data.users_max_total)
 	return;
     logmsg("resuming normal operation");
     spawnd_data.listeners_inactive = 0;
@@ -224,6 +224,39 @@ static void recv_childmsg(struct spawnd_context *ctx, int cur)
 	}
 }
 
+// The listeners, for the checks of the first worker after the start (a SIGHUP starts spawnd again).
+// No wait: the worker reads them after its configuration, and spawnd has more to do.
+static void send_listeners(int s)
+{
+    int flags = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, flags | O_NONBLOCK);
+    for (int i = 0; i < spawnd_data.listeners_max; i++) {
+	struct spawnd_context *l = spawnd_data.listener_arr[i];
+	struct scm_data_listener sd = { 0 };
+	spawnd_listener_data(l, SCM_LISTENER, &sd.sd);
+	socklen_t len = (socklen_t) sizeof(sd.sa);
+	if (l->fn < 0 || getsockname(l->fn, &sd.sa.sa, &len))	// the bound address has the port of "port = 0"
+	    sd.sa = l->sa;
+	if (l->fn > -1) {	// from the socket, as a connection gets it (an inetd listener too)
+	    if (socket_vrf(l->fn, sd.vrf, sizeof(sd.vrf)) < 0)
+		logerr("getsockopt() for the VRF failed (%s:%d)", __FILE__, __LINE__);
+	} else {		// not bound yet: the VRF of the "vrf" setting
+#ifdef VRF_BINDTODEVICE
+	    if (l->vrf)
+		snprintf(sd.vrf, sizeof(sd.vrf), "%s", l->vrf);
+#endif
+#ifdef VRF_RTABLE
+	    snprintf(sd.vrf, sizeof(sd.vrf), "%d", l->vrf_id < 0 ? getrtable() : l->vrf_id);
+#endif
+	}
+	if (common_data.scm_send_msg(s, (struct scm_data *) &sd, -1)) {
+	    logmsg("spawnd did not send %d of %d listeners to the worker for its checks", spawnd_data.listeners_max - i, spawnd_data.listeners_max);
+	    break;
+	}
+    }
+    fcntl(s, F_SETFL, flags);
+}
+
 void spawnd_add_child()
 {
     if (common_data.servers_cur < common_data.servers_max) {
@@ -242,6 +275,10 @@ void spawnd_add_child()
 	    io_clr_cb_o(common_data.io, cur);
 	    io_set_i(common_data.io, cur);
 	    spawnd_data.server_arr[common_data.servers_cur++] = ctx;
+	    if (!spawnd_data.listeners_sent) {
+		spawnd_data.listeners_sent = 1;
+		send_listeners(cur);
+	    }
 	}
     }
 }

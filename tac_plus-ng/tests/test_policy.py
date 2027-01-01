@@ -296,6 +296,33 @@ class DeviceDnsNameFromHostsFile(PolicyTestCase):
         self.assertEqual(self.holds("127.0.6.2"), [])
 
 
+@needs_loopback_net
+class DnsNameFromPreloadAddress(PolicyTestCase):
+    """"dns preload address" gives the reverse name of the address (device.dnsname, client.dnsname).
+
+    The parser stored the bare name where the readers expect a struct revmap, so a
+    connection from that address crashed the worker (fixed upstream in 58a4246).
+    """
+
+    CONFIG = USER + """
+	dns preload address 127.0.6.1 = router.example.com
+	dns preload address 127.0.6.32/27 = clients.example.com
+	device nas {
+		address = 127.0.6.0/24
+		key = tactest
+	}
+""" + shell_profile([
+        ("device", "device.dnsname == router.example.com"),
+        ("client", "client.dnsname == clients.example.com"),
+    ])
+
+    def test_long_names_are_the_reverse_names(self):
+        self.assertEqual(self.holds("127.0.6.1"), ["device"])
+        self.assertEqual(self.holds("127.0.6.2", rem_addr="127.0.6.33"), ["client"])
+        self.assertEqual(self.holds("127.0.6.1", rem_addr="127.0.6.63"), ["client", "device"])
+        self.assertEqual(self.holds("127.0.6.2"), [])
+
+
 class AclAndTimeNegation(PolicyTestCase):
     """"acl != NAME" and "time != NAME" are the negation of "==", as for every other condition.
 

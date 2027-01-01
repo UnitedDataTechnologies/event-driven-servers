@@ -343,5 +343,7 @@ int hmac_md5v(u_char *digest, size_t digest_len, const void *key, size_t key_len
 	myMD5Update(&ctx, pad, sizeof(pad));
 	myMD5Update(&ctx, digest, 16);
 	myMD5Final(digest, &ctx);
+	memwipe(k, sizeof(k));
+	memwipe(pad, sizeof(pad));
 	return 0;
 }

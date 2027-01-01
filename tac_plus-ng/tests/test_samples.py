@@ -14,6 +14,7 @@ own when a cached answer could hide what it checks.
 
 import hashlib
 import os
+import re
 import shutil
 import ssl
 import struct
@@ -28,6 +29,7 @@ from tactest import (SOURCE, Closed, DaemonTestCase, ProtocolError, Stub, crypto
 
 STUB_EXEC = Stub.module().split("\n")[1:-2]     # the exec and setenv lines, without the "mavis module" block
 LISTENER = "listen { address = $address port = $port }\n$spawnd"
+LISTENER_TACACS = LISTENER.replace("port = $port", "port = $port aaa.protocol = tacacs.tcp")    # as the samples have it
 MAVIS_LIB = os.path.join(prefix(), "lib", "mavis")
 PERL = shutil.which("perl")
 HAVE_PERL = PERL is not None and os.path.exists(os.path.join(MAVIS_LIB, "Mavis.pm"))
@@ -87,9 +89,9 @@ class MainSample(DaemonTestCase):
     """sample/tac_plus-ng.cfg: devices, enable levels, groups, profiles, ruleset, a realm, MAVIS modules."""
 
     KEY = "demo"
-    LISTEN = {"heck": "realm = heck"}
+    LISTEN = {"heck": "realm = heck aaa.protocol = tacacs.tcp"}
     TEMPLATE = sample.template("sample/tac_plus-ng.cfg", [
-        ("listen { port = 4949 realm = heck }", "listen { address = $address port = $port }\n$spawnd"),
+        ("listen { port = 4949 realm = heck aaa.protocol = tacacs.tcp }", LISTENER_TACACS),
         ("destination = /tmp/access.log", 'destination = "$tmp/access.log"'),
         ("destination = /tmp/author.log", 'destination = "$tmp/author.log"'),
         ('destination = ">/tmp/author2.log"', 'destination = ">$tmp/author2.log"'),
@@ -163,7 +165,8 @@ class SimpleSample(DaemonTestCase):
     """sample/tac_plus-ng-simple.cfg: a user profile, a profile in the user, a named ACL as script."""
 
     KEY = "demo"
-    TEMPLATE = sample.template("sample/tac_plus-ng-simple.cfg", [("listen { port = 4949 }", LISTENER)])
+    TEMPLATE = sample.template("sample/tac_plus-ng-simple.cfg",
+                               [("listen { port = 4949 aaa.protocol = tacacs.tcp }", LISTENER_TACACS)])
 
     def test_admin_profile(self):
         self.assertEqual(self.connect().pap("demo", "demo").status_name, "PASS")
@@ -204,11 +207,12 @@ class RadiusSample(DaemonTestCase):
 
     KEY = "demo"
     UDP = True
-    LISTEN = {"acct": "protocol = UDP flag = accounting"}
+    UDP_OPTIONS = "aaa.protocol = radius.udp"   # as in the sample
+    LISTEN = {"acct": "protocol = UDP aaa.protocol = radius.udp flag = accounting"}
     TEMPLATE = sample.template("sample/tac_plus-ng-radius.cfg", [
-        ("listen { port = 4949 } # TACACS+, non-standart port\n"
-         "\tlisten { port = 1812 protocol = UDP } # RADIUS\n"
-         "\tlisten { port = 1813 protocol = UDP flag = accounting } # RADIUS", LISTENER),
+        ("listen { port = 4949 aaa.protocol = tacacs.tcp } # TACACS+, non-standart port\n"
+         "\tlisten { port = 1812 protocol = UDP aaa.protocol = radius.udp } # RADIUS\n"
+         "\tlisten { port = 1813 protocol = UDP aaa.protocol = radius.udp flag = accounting } # RADIUS", LISTENER_TACACS),
         ('"$CONFDIR/radius-dict.cfg"', DICTIONARY)] + RADIUS_LOGS)
 
     def access(self, user, password, attributes=()):
@@ -276,11 +280,12 @@ class RadiusMavisSample(DaemonTestCase):
 
     KEY = "demo"
     UDP = True
-    LISTEN = {"udp2": "protocol = UDP"}
+    UDP_OPTIONS = "aaa.protocol = radius.udp"   # as in the sample
+    LISTEN = {"udp2": "protocol = UDP aaa.protocol = radius.udp"}
     TEMPLATE = sample.template("sample/tac_plus-ng-radius-mavis.cfg", [
-        ("listen { port = 4949 } # TACACS+, non-standart port\n"
-         "\tlisten { port = 1812 protocol = UDP } # RADIUS\n"
-         "\tlisten { port = 1813 protocol = UDP } # RADIUS", LISTENER),
+        ("listen { port = 4949 aaa.protocol = tacacs.tcp } # TACACS+, non-standart port\n"
+         "\tlisten { port = 1812 protocol = UDP aaa.protocol = radius.udp } # RADIUS\n"
+         "\tlisten { port = 1813 protocol = UDP aaa.protocol = radius.udp } # RADIUS", LISTENER_TACACS),
         ('"$CONFDIR/radius-dict.cfg"', DICTIONARY),
         ("exec = mavis/perl/mavis_tacplus-ng-demo-database.pl", "exec = " + DEMO_DATABASE)] + RADIUS_LOGS)
 
@@ -340,10 +345,11 @@ class RadiusMavisSampleMab(DaemonTestCase):
 
     KEY = "demo"
     UDP = True
+    UDP_OPTIONS = "aaa.protocol = radius.udp"   # as in the sample
     TEMPLATE = sample.template("sample/tac_plus-ng-radius-mavis.cfg", [
-        ("listen { port = 4949 } # TACACS+, non-standart port\n"
-         "\tlisten { port = 1812 protocol = UDP } # RADIUS\n"
-         "\tlisten { port = 1813 protocol = UDP } # RADIUS", LISTENER),
+        ("listen { port = 4949 aaa.protocol = tacacs.tcp } # TACACS+, non-standart port\n"
+         "\tlisten { port = 1812 protocol = UDP aaa.protocol = radius.udp } # RADIUS\n"
+         "\tlisten { port = 1813 protocol = UDP aaa.protocol = radius.udp } # RADIUS", LISTENER_TACACS),
         ('"$CONFDIR/radius-dict.cfg"', DICTIONARY),
         ("exec = mavis/perl/mavis_tacplus-ng-demo-database.pl", "exec = " + DEMO_DATABASE),
         ("\tpap backend = mavis\n", "\tpap backend = mavis\n\tendpoint backend = mavis\n")] + RADIUS_LOGS)
@@ -365,8 +371,10 @@ class DemoDatabaseSample(DaemonTestCase):
 
     KEY = "demo"
     UDP = True
+    UDP_OPTIONS = "aaa.protocol = radius.udp"   # as in the sample
     TEMPLATE = sample.template("sample/tac_plus-ng-demo-database.cfg", [
-        ("listen { port = 4949 }\n\tlisten { port = 1812 protocol = udp }", LISTENER),
+        ("listen { port = 4949 aaa.protocol = tacacs.tcp }\n\tlisten { port = 1812 protocol = udp aaa.protocol = radius.udp }",
+         LISTENER_TACACS),
         ('include "$CONFDIR/radius-dict.cfg"', "include " + DICTIONARY),
         ('exec = "$CONFDIR/../../mavis/perl/mavis_tacplus-ng-demo-database.pl"', "exec = " + DEMO_DATABASE)])
 
@@ -395,6 +403,18 @@ class DemoDatabaseSample(DaemonTestCase):
         self.assertEqual((r.code_name, r.get(radius.REPLY_MESSAGE)), ("Access-Reject", [b"Permission denied.\n"]))
 
 
+class DemoDatabaseEmbeddedConfig(unittest.TestCase):
+    def test_listeners_of_the_sample(self):
+        """The configuration in the demo database scripts has the listeners of the sample, also the RADIUS one."""
+        listeners = re.compile(r"^\s*listen\s*\{.*$", re.M)
+        with open(sample.path("sample/tac_plus-ng-demo-database.cfg")) as f:
+            expected = [m.group().strip() for m in listeners.finditer(f.read())]
+        self.assertIn("aaa.protocol = radius.udp", " ".join(expected))
+        for script in ("perl/mavis_tacplus-ng-demo-database.pl", "python/mavis_tacplus_demo_database.py"):
+            with self.subTest(script=script), open(os.path.join(SOURCE, "mavis", script)) as f:
+                self.assertEqual([m.group().strip() for m in listeners.finditer(f.read())], expected)
+
+
 class DemoPamSample(DaemonTestCase):
     """sample/tac_plus-ng-demo-pam.cfg: users from the backend (pammavis, here the stub), one rule for all.
 
@@ -404,7 +424,7 @@ class DemoPamSample(DaemonTestCase):
     KEY = "demo-key"
     TEMPLATE = sample.template("sample/tac_plus-ng-demo-pam.cfg", [
         ("single process = yes   # not suitable for production\n"
-         "\tlisten { port = 4949 } # standard port would be 49", LISTENER),
+         "\tlisten { port = 4949 aaa.protocol = tacacs.tcp } # standard port would be 49", LISTENER_TACACS),
         ("exec = /usr/local/sbin/pammavis pammavis -s sshd", "\n".join(STUB_EXEC))])
 
     def setUp(self):
@@ -443,10 +463,11 @@ class MultivendorSample(DaemonTestCase):
     """
 
     KEY = "demo"
-    LISTEN = {"vendor2": "realm = vendor2"}
+    LISTEN = {"vendor2": "realm = vendor2 aaa.protocol = tacacs.tcp"}
     TEMPLATE = sample.template("sample/tac_plus-ng-multivendor.cfg", [
-        ("listen { port = 4949 realm = vendor1 }\n\tlisten { port = 4950 realm = vendor2 }",
-         LISTENER.replace("port = $port", "port = $port realm = vendor1")),
+        ("listen { port = 4949 realm = vendor1 aaa.protocol = tacacs.tcp }\n"
+         "\tlisten { port = 4950 realm = vendor2 aaa.protocol = tacacs.tcp }",
+         LISTENER_TACACS.replace("port = $port", "port = $port realm = vendor1")),
         ("exec = /usr/local/sbin/pammavis pammavis -s ssh", "\n".join(STUB_EXEC)),
         ("address = 10.0.254.0/24", "address = 127.0.0.0/24"),
         ("address = 10.0.254.123", "address = 127.0.0.123"),
@@ -487,7 +508,7 @@ class ShadowSample(DaemonTestCase):
 
     KEY = "demo"
     TEMPLATE_EDITS = [
-        ("listen = { port = 49 }", LISTENER.replace("listen {", "listen = {")),
+        ("listen = { port = 49 aaa.protocol = tacacs.tcp }", LISTENER_TACACS.replace("listen {", "listen = {")),
         ('setenv SHADOWFILE = "/whereever/shadow"', 'setenv SHADOWFILE = "$tmp/shadow"'),
         ("exec = /usr/local/lib/mavis/mavis_tacplus_shadow.pl",
          'exec = "%s"' % os.path.join(MAVIS_LIB, "mavis_tacplus_shadow.pl"))]
@@ -860,15 +881,16 @@ class TlsSampleCase(DaemonTestCase):
 
 
 # the listeners of tac_plus-ng-tls.cfg and tac_plus-ng-radsec.cfg, without the plain TACACS+ one
-TLS_LISTENERS = ("\tlisten { port = 2083 tls = yes } \t\t\t# radsec\n"
-                 "\tlisten { port = 2083 protocol = UDP tls = yes }\t\t# radius-dtls\n"
-                 "\tlisten { port = 1812 protocol = UDP }\t\t\t# radius-udp authc\n"
-                 "\tlisten { port = 1813 protocol = UDP flag = accounting } # radius-udp acct\n"
-                 "\tlisten { port = 4949 } # TACACS -- should be 49, but binding to a high port\n"
+TLS_LISTENERS = ("\tlisten { port = 2083 tls = yes aaa.protocol = radius.tls } \t\t\t# radsec\n"
+                 "\tlisten { port = 2083 protocol = UDP tls = yes aaa.protocol = radius.dtls }\t\t# radius-dtls\n"
+                 "\tlisten { port = 1812 protocol = UDP aaa.protocol = radius.udp }\t\t\t# radius-udp authc\n"
+                 "\tlisten { port = 1813 protocol = UDP aaa.protocol = radius.udp flag = accounting } # radius-udp acct\n"
+                 "\tlisten { port = 4949 aaa.protocol = tacacs.tcp } # TACACS -- should be 49, but binding to a high port\n"
                  "\t\t\t       # doesn't require root privileges\n"
-                 "\tlisten { port = 4950 tls = yes }\t# TACACSS -- IANA standard is 300")
-TLS_LISTEN = {"radsec": "tls = yes", "dtls": "protocol = UDP tls = yes", "udp": "protocol = UDP",
-              "acct": "protocol = UDP flag = accounting", "tls": "tls = yes"}
+                 "\tlisten { port = 4950 tls = yes aaa.protocol = tacacs.tls }\t# TACACSS -- IANA standard is 300")
+TLS_LISTEN = {"radsec": "tls = yes aaa.protocol = radius.tls", "dtls": "protocol = UDP tls = yes aaa.protocol = radius.dtls",
+              "udp": "protocol = UDP aaa.protocol = radius.udp",
+              "acct": "protocol = UDP aaa.protocol = radius.udp flag = accounting", "tls": "tls = yes aaa.protocol = tacacs.tls"}
 
 
 def democa_edits(ca, chain):
@@ -887,7 +909,7 @@ class TlsSample(TlsSampleCase):
     """
 
     KEY = "demo"
-    LISTEN = dict(TLS_LISTEN, psk="tls = yes tls psk = yes")
+    LISTEN = dict(TLS_LISTEN, psk="tls = yes tls psk = yes aaa.protocol = tacacs.tls")
 
     @classmethod
     def template(cls):
@@ -899,7 +921,8 @@ class TlsSample(TlsSampleCase):
                 with open(name) as f:
                     out.write(f.read())
         return sample.template("sample/tac_plus-ng-tls.cfg", [
-            (TLS_LISTENERS + "\n\tlisten { port = 6049 tls = yes tls psk = yes }\t# TACACSS PSK", LISTENER),
+            (TLS_LISTENERS + "\n\tlisten { port = 6049 tls = yes tls psk = yes aaa.protocol = tacacs.tls }\t# TACACSS PSK",
+             LISTENER_TACACS),
             ("include = $CONFDIR/radius-dict.cfg", "include = " + DICTIONARY)] + democa_edits(cls.ca, chain))
 
     def test_plain_tacacs(self):
@@ -959,7 +982,7 @@ class RadsecSample(TlsSampleCase):
     def template(cls):
         cls.client = cls.ca.issue("client", "/CN=nas.demo.local")
         return sample.template("sample/tac_plus-ng-radsec.cfg", [
-            (TLS_LISTENERS, LISTENER),
+            (TLS_LISTENERS, LISTENER_TACACS),
             ("include = $CONFDIR/radius-dict.cfg", "include = " + DICTIONARY)]
             + RADIUS_LOGS + democa_edits(cls.ca, cls.ca.server[0]))
 
@@ -990,10 +1013,11 @@ class RadsecSample(TlsSampleCase):
         self.assertEqual(self.connect_tls(self.client).author("demo2", ["service=ppp"]).status_name, "FAIL")
         self.wait_log("conn", "\tTLSv1.3\t/O=tactest/CN=tactest root\t/CN=nas.demo.local")
 
-    def test_tacacs_on_the_radsec_port(self):
-        """The daemon tells TACACS+ from RADIUS by the first bytes."""
-        r = self.connect_tls(self.client, listener="radsec").author("demo", ["service=shell", "cmd="])
-        self.assertEqual((r.status_name, r.args), ("PASS_ADD", ["priv-lvl=15"]))
+    def test_tacacs_on_the_radsec_port_is_refused(self):
+        """The radsec listener of the sample has "aaa.protocol = radius.tls": the handshake works, TACACS+ does not."""
+        c = self.connect_tls(self.client, listener="radsec")
+        with self.assertRaises(Closed):
+            c.author("demo", ["service=shell", "cmd="])
 
     def test_accounting_listener(self):
         r = accounting_start(self.radius("demo", listener="acct"), "demo", "acct-radsec-1")
@@ -1015,7 +1039,7 @@ class FingerprintSample(TlsSampleCase):
     """
 
     KEY = "tactest"
-    LISTEN = {"tls": "tls = yes"}
+    LISTEN = {"tls": "tls = yes aaa.protocol = tacacs.tls"}
 
     @classmethod
     def template(cls):
@@ -1028,7 +1052,7 @@ class FingerprintSample(TlsSampleCase):
         with open(fingerprint, "w") as f:
             f.write(":".join("%02X" % b for b in digest) + "\n")
         return sample.template("sample/tls-fingerprint-demo/tac_plus-ng-fingerprint.cfg", [
-            ("single process = yes\n\tlisten { port = 4950 tls = yes }", LISTENER),
+            ("single process = yes\n\tlisten { port = 4950 tls = yes aaa.protocol = tacacs.tls }", LISTENER),
             ("tls cert-file = $CONFDIR/server.selfsigned.crt", 'tls cert-file = "%s"' % cls.server[0]),
             ("tls key-file = $CONFDIR/server.selfsigned.key", 'tls key-file = "%s"' % cls.server[1]),
             ("include $CONFDIR/client.selfsigned.fingerprint", 'include "%s"' % fingerprint),
@@ -1060,7 +1084,7 @@ class AdsSample(DaemonTestCase):
 
     KEY = "demo"
     TEMPLATE = sample.template("extra/tac_plus-ng.cfg-ads", [
-        ("listen = { port = 49 }", LISTENER.replace("listen {", "listen = {")),
+        ("listen = { port = 49 aaa.protocol = tacacs.tcp }", LISTENER_TACACS.replace("listen {", "listen = {")),
         ("background = yes", "background = no"),
         ("exec = /usr/local/lib/mavis/mavis_tacplus-ng_ldap.pl", "\n".join(STUB_EXEC))])
 

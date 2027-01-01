@@ -2,7 +2,7 @@
 "http://www.w3.org/TR/html4/loose.dtd">
 <html>
 <head>
-<meta name="generator" content="HTML Tidy for HTML5 for Linux version 5.8.0">
+<meta name="generator" content="HTML Tidy for HTML5 for Linux version 5.6.0">
 <link rel="stylesheet" type="text/css" href="style.css">
 <meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -14,7 +14,7 @@
 <div class="TITLEPAGE">
 <h1 class="title"><a name="AEN2" id="AEN2">TACACS+ NG</a></h1>
 <h3 class="author"><a name="AEN4" id="AEN4">Marc Huber</a></h3>
-<span class="releaseinfo">$Id: 146c05b0d2b35c7fecb1aa4a40fa5851731da9e5 $<br></span>
+<span class="releaseinfo">$Id: ab185fdf2fd202d40e312b1d824c55075ac75521 $<br></span>
 <hr></div>
 <div class="TOC">
 <dl>
@@ -31,192 +31,192 @@
 <dl>
 <dt>3.1. <a class="lk" href="#AEN99">Command line syntax</a></dt>
 <dt>3.2. <a class="lk" href="#AEN142">Signals</a></dt>
-<dt>3.3. <a class="lk" href="#AEN160">Running with fewer privileges</a></dt>
-<dt>3.4. <a class="lk" href="#AEN203">Event mechanism selection</a></dt>
+<dt>3.3. <a class="lk" href="#AEN166">Running with fewer privileges</a></dt>
+<dt>3.4. <a class="lk" href="#AEN312">Event mechanism selection</a></dt>
 </dl>
 </dd>
-<dt>4. <a class="lk" href="#AEN229">Configuration</a></dt>
+<dt>4. <a class="lk" href="#AEN338">Configuration</a></dt>
 <dd>
 <dl>
-<dt>4.1. <a class="lk" href="#AEN232">Sample Configuration</a></dt>
-<dt>4.2. <a class="lk" href="#AEN286">Configuration directives</a></dt>
+<dt>4.1. <a class="lk" href="#AEN341">Sample Configuration</a></dt>
+<dt>4.2. <a class="lk" href="#AEN395">Configuration directives</a></dt>
 <dd>
 <dl>
-<dt>4.2.1. <a class="lk" href="#AEN334">Global options</a></dt>
+<dt>4.2.1. <a class="lk" href="#AEN443">Global options</a></dt>
 </dl>
 </dd>
-<dt>4.3. <a class="lk" href="#AEN495">Realms</a></dt>
+<dt>4.3. <a class="lk" href="#AEN619">Realms</a></dt>
 <dd>
 <dl>
-<dt>4.3.1. <a class="lk" href="#AEN516">Railroad Diagrams</a></dt>
+<dt>4.3.1. <a class="lk" href="#AEN640">Railroad Diagrams</a></dt>
 </dl>
 </dd>
-<dt>4.4. <a class="lk" href="#AEN525">Realm attributes</a></dt>
-<dt>4.5. <a class="lk" href="#AEN531">Logging</a></dt>
+<dt>4.4. <a class="lk" href="#AEN649">Realm attributes</a></dt>
+<dt>4.5. <a class="lk" href="#AEN655">Logging</a></dt>
 <dd>
 <dl>
-<dt>4.5.1. <a class="lk" href="#AEN1196">Accounting</a></dt>
-<dt>4.5.2. <a class="lk" href="#AEN1224">Spoofing Syslog Packets</a></dt>
+<dt>4.5.1. <a class="lk" href="#AEN1320">Accounting</a></dt>
+<dt>4.5.2. <a class="lk" href="#AEN1348">Spoofing Syslog Packets</a></dt>
 </dl>
 </dd>
-<dt>4.6. <a class="lk" href="#AEN1241">User Messages</a></dt>
-<dt>4.7. <a class="lk" href="#AEN1368">Limits and timeouts</a></dt>
+<dt>4.6. <a class="lk" href="#AEN1365">User Messages</a></dt>
+<dt>4.7. <a class="lk" href="#AEN1492">Limits and timeouts</a></dt>
 <dd>
 <dl>
-<dt>4.7.1. <a class="lk" href="#AEN1406">Authentication</a></dt>
-<dt>4.7.2. <a class="lk" href="#AEN1513">User back-end options</a></dt>
-<dt>4.7.3. <a class="lk" href="#AEN1833">TLS and DTLS</a></dt>
+<dt>4.7.1. <a class="lk" href="#AEN1530">Authentication</a></dt>
+<dt>4.7.2. <a class="lk" href="#AEN1637">User back-end options</a></dt>
+<dt>4.7.3. <a class="lk" href="#AEN1958">TLS and DTLS</a></dt>
 </dl>
 </dd>
-<dt>4.8. <a class="lk" href="#AEN2191">Miscellaneous</a></dt>
-<dt>4.9. <a class="lk" href="#AEN2247">Realm Inheritance</a></dt>
-<dt>4.10. <a class="lk" href="#AEN2319">Railroad Diagrams</a></dt>
-<dt>4.11. <a class="lk" href="#AEN2335">Networks</a></dt>
+<dt>4.8. <a class="lk" href="#AEN2318">Miscellaneous</a></dt>
+<dt>4.9. <a class="lk" href="#AEN2374">Realm Inheritance</a></dt>
+<dt>4.10. <a class="lk" href="#AEN2470">Railroad Diagrams</a></dt>
+<dt>4.11. <a class="lk" href="#AEN2486">Networks</a></dt>
 <dd>
 <dl>
-<dt>4.11.1. <a class="lk" href="#AEN2341">Railroad Diagrams</a></dt>
+<dt>4.11.1. <a class="lk" href="#AEN2492">Railroad Diagrams</a></dt>
 </dl>
 </dd>
-<dt>4.12. <a class="lk" href="#AEN2357">Devices (Hosts)</a></dt>
+<dt>4.12. <a class="lk" href="#AEN2508">Devices (Hosts)</a></dt>
 <dd>
 <dl>
-<dt>4.12.1. <a class="lk" href="#AEN2545">Timeouts</a></dt>
-<dt>4.12.2. <a class="lk" href="#AEN2555">Authentication</a></dt>
-<dt>4.12.3. <a class="lk" href="#AEN2695">Authorization</a></dt>
-<dt>4.12.4. <a class="lk" href="#AEN2709">Banners and Messages</a></dt>
-<dt>4.12.5. <a class="lk" href="#AEN2808">Workarounds for Client Bugs</a></dt>
-<dt>4.12.6. <a class="lk" href="#AEN2879">Inheritance and Devices</a></dt>
-<dt>4.12.7. <a class="lk" href="#AEN2883">Railroad Diagrams</a></dt>
-<dt>4.12.8. <a class="lk" href="#AEN2906">Example</a></dt>
+<dt>4.12.1. <a class="lk" href="#AEN2696">Timeouts</a></dt>
+<dt>4.12.2. <a class="lk" href="#AEN2706">Authentication</a></dt>
+<dt>4.12.3. <a class="lk" href="#AEN2855">Authorization</a></dt>
+<dt>4.12.4. <a class="lk" href="#AEN2870">Banners and Messages</a></dt>
+<dt>4.12.5. <a class="lk" href="#AEN2969">Workarounds for Client Bugs</a></dt>
+<dt>4.12.6. <a class="lk" href="#AEN3040">Inheritance and Devices</a></dt>
+<dt>4.12.7. <a class="lk" href="#AEN3044">Railroad Diagrams</a></dt>
+<dt>4.12.8. <a class="lk" href="#AEN3067">Example</a></dt>
 </dl>
 </dd>
-<dt>4.13. <a class="lk" href="#AEN2909">Time Ranges</a></dt>
+<dt>4.13. <a class="lk" href="#AEN3070">Time Ranges</a></dt>
 <dd>
 <dl>
-<dt>4.13.1. <a class="lk" href="#AEN2930">Railroad Diagrams</a></dt>
+<dt>4.13.1. <a class="lk" href="#AEN3091">Railroad Diagrams</a></dt>
 </dl>
 </dd>
-<dt>4.14. <a class="lk" href="#AEN2939">Access Control Lists</a></dt>
+<dt>4.14. <a class="lk" href="#AEN3100">Access Control Lists</a></dt>
 <dd>
 <dl>
-<dt>4.14.1. <a class="lk" href="#AEN2985">Syntax</a></dt>
+<dt>4.14.1. <a class="lk" href="#AEN3146">Syntax</a></dt>
 </dl>
 </dd>
-<dt>4.15. <a class="lk" href="#AEN3640">Rewriting User Names</a></dt>
-<dt>4.16. <a class="lk" href="#AEN3654">Users</a></dt>
+<dt>4.15. <a class="lk" href="#AEN3803">Rewriting User Names</a></dt>
+<dt>4.16. <a class="lk" href="#AEN3817">Users</a></dt>
 <dd>
 <dl>
-<dt>4.16.1. <a class="lk" href="#AEN3862">Railroad Diagrams</a></dt>
+<dt>4.16.1. <a class="lk" href="#AEN4025">Railroad Diagrams</a></dt>
 </dl>
 </dd>
-<dt>4.17. <a class="lk" href="#AEN3878">Groups</a></dt>
+<dt>4.17. <a class="lk" href="#AEN4041">Groups</a></dt>
 <dd>
 <dl>
-<dt>4.17.1. <a class="lk" href="#AEN3903">Railroad Diagrams</a></dt>
+<dt>4.17.1. <a class="lk" href="#AEN4066">Railroad Diagrams</a></dt>
 </dl>
 </dd>
-<dt>4.18. <a class="lk" href="#AEN3919">Profiles</a></dt>
-<dt>4.19. <a class="lk" href="#AEN3996">Railroad Diagrams</a></dt>
-<dt>4.20. <a class="lk" href="#AEN4117">Configuring Non-local Users via MAVIS</a></dt>
-<dt>4.21. <a class="lk" href="#AEN4130">Configuring Local Users for MAVIS authentication</a></dt>
-<dt>4.22. <a class="lk" href="#AEN4135">Configuring User Authentication</a></dt>
-<dt>4.23. <a class="lk" href="#AEN4151">Configuring Expiry Dates</a></dt>
-<dt>4.24. <a class="lk" href="#AEN4168">Configuring Authentication on the NAS</a></dt>
-<dt>4.25. <a class="lk" href="#AEN4184">Configuring Authorization</a></dt>
-<dt>4.26. <a class="lk" href="#AEN4189">Authorizing Commands</a></dt>
-<dt>4.27. <a class="lk" href="#AEN4193">The Authorization Process</a></dt>
-<dt>4.28. <a class="lk" href="#AEN4212">Authorization Relies on Authentication</a></dt>
-<dt>4.29. <a class="lk" href="#AEN4224">Configuring Service Authorization</a></dt>
+<dt>4.18. <a class="lk" href="#AEN4082">Profiles</a></dt>
+<dt>4.19. <a class="lk" href="#AEN4159">Railroad Diagrams</a></dt>
+<dt>4.20. <a class="lk" href="#AEN4280">Configuring Non-local Users via MAVIS</a></dt>
+<dt>4.21. <a class="lk" href="#AEN4293">Configuring Local Users for MAVIS authentication</a></dt>
+<dt>4.22. <a class="lk" href="#AEN4298">Configuring User Authentication</a></dt>
+<dt>4.23. <a class="lk" href="#AEN4314">Configuring Expiry Dates</a></dt>
+<dt>4.24. <a class="lk" href="#AEN4331">Configuring Authentication on the NAS</a></dt>
+<dt>4.25. <a class="lk" href="#AEN4347">Configuring Authorization</a></dt>
+<dt>4.26. <a class="lk" href="#AEN4352">Authorizing Commands</a></dt>
+<dt>4.27. <a class="lk" href="#AEN4356">The Authorization Process</a></dt>
+<dt>4.28. <a class="lk" href="#AEN4375">Authorization Relies on Authentication</a></dt>
+<dt>4.29. <a class="lk" href="#AEN4387">Configuring Service Authorization</a></dt>
 <dd>
 <dl>
-<dt>4.29.1. <a class="lk" href="#AEN4227">The Authorization Algorithm</a></dt>
+<dt>4.29.1. <a class="lk" href="#AEN4390">The Authorization Algorithm</a></dt>
 </dl>
 </dd>
 </dl>
 </dd>
-<dt>5. <a class="lk" href="#AEN4262">MAVIS Backends</a></dt>
+<dt>5. <a class="lk" href="#AEN4425">MAVIS Backends</a></dt>
 <dd>
 <dl>
-<dt>5.1. <a class="lk" href="#AEN4270">LDAP Backends</a></dt>
+<dt>5.1. <a class="lk" href="#AEN4433">LDAP Backends</a></dt>
 <dd>
 <dl>
-<dt>5.1.1. <a class="lk" href="#AEN4617">Multi-threaded LDAP Backend</a></dt>
-<dt>5.1.2. <a class="lk" href="#AEN4665">Python LDAP Backend</a></dt>
+<dt>5.1.1. <a class="lk" href="#AEN4780">Multi-threaded LDAP Backend</a></dt>
+<dt>5.1.2. <a class="lk" href="#AEN4828">Python LDAP Backend</a></dt>
 </dl>
 </dd>
-<dt>5.2. <a class="lk" href="#AEN4762">PAM back-end</a></dt>
-<dt>5.3. <a class="lk" href="#AEN4779">System Password Backends</a></dt>
-<dt>5.4. <a class="lk" href="#AEN4793">Shadow Backend</a></dt>
-<dt>5.5. <a class="lk" href="#AEN4818">RADIUS Backends</a></dt>
+<dt>5.2. <a class="lk" href="#AEN4925">PAM back-end</a></dt>
+<dt>5.3. <a class="lk" href="#AEN4942">System Password Backends</a></dt>
+<dt>5.4. <a class="lk" href="#AEN4956">Shadow Backend</a></dt>
+<dt>5.5. <a class="lk" href="#AEN4981">RADIUS Backends</a></dt>
 <dd>
 <dl>
-<dt>5.5.1. <a class="lk" href="#AEN4859">Sample Configuration</a></dt>
+<dt>5.5.1. <a class="lk" href="#AEN5031">Sample Configuration</a></dt>
 </dl>
 </dd>
-<dt>5.6. <a class="lk" href="#AEN4862">Experimental Backends</a></dt>
-<dt>5.7. <a class="lk" href="#AEN4866">Error Handling</a></dt>
+<dt>5.6. <a class="lk" href="#AEN5034">Experimental Backends</a></dt>
+<dt>5.7. <a class="lk" href="#AEN5043">Error Handling</a></dt>
 </dl>
 </dd>
-<dt>6. <a class="lk" href="#AEN4876">RADIUS</a></dt>
+<dt>6. <a class="lk" href="#AEN5053">RADIUS</a></dt>
 <dd>
 <dl>
-<dt>6.1. <a class="lk" href="#AEN4888">Accepting RADIUS Queries</a></dt>
-<dt>6.2. <a class="lk" href="#AEN4910">RADIUS DACLs</a></dt>
-<dt>6.3. <a class="lk" href="#AEN4934">RADIUS Call-Check</a></dt>
-<dt>6.4. <a class="lk" href="#AEN4971">RADIUS Dictionary</a></dt>
-<dt>6.5. <a class="lk" href="#AEN4986">RADIUS Rule Set</a></dt>
-<dt>6.6. <a class="lk" href="#AEN5004">RADIUS EAP-TLS</a></dt>
+<dt>6.1. <a class="lk" href="#AEN5065">Accepting RADIUS Queries</a></dt>
+<dt>6.2. <a class="lk" href="#AEN5101">RADIUS DACLs</a></dt>
+<dt>6.3. <a class="lk" href="#AEN5125">RADIUS Call-Check</a></dt>
+<dt>6.4. <a class="lk" href="#AEN5162">RADIUS Dictionary</a></dt>
+<dt>6.5. <a class="lk" href="#AEN5177">RADIUS Rule Set</a></dt>
+<dt>6.6. <a class="lk" href="#AEN5195">RADIUS EAP-TLS</a></dt>
 <dd>
 <dl>
-<dt>6.6.1. <a class="lk" href="#AEN5020">EAP-TLS Conversation and RFC 5216 Alignment</a></dt>
-<dt>6.6.2. <a class="lk" href="#AEN5033">Deliberate Deviations from RFC 5216</a></dt>
-<dt>6.6.3. <a class="lk" href="#AEN5053">EAP Packet Validation</a></dt>
-<dt>6.6.4. <a class="lk" href="#AEN5059">Configuration</a></dt>
-<dt>6.6.5. <a class="lk" href="#AEN5146">Certificates and Identity Mapping</a></dt>
-<dt>6.6.6. <a class="lk" href="#AEN5164">EAP-Message, State, and Message-Authenticator</a></dt>
-<dt>6.6.7. <a class="lk" href="#AEN5170">Authorization, MFA, and Accounting Behavior</a></dt>
-<dt>6.6.8. <a class="lk" href="#AEN5192">Fragmentation and Size Limits</a></dt>
-<dt>6.6.9. <a class="lk" href="#AEN5198">802.1X Keying Attributes</a></dt>
-<dt>6.6.10. <a class="lk" href="#AEN5202">UDP, TCP, and TLS Transport Caveats</a></dt>
-<dt>6.6.11. <a class="lk" href="#AEN5222">Unsupported Features</a></dt>
+<dt>6.6.1. <a class="lk" href="#AEN5211">EAP-TLS Conversation and RFC 5216 Alignment</a></dt>
+<dt>6.6.2. <a class="lk" href="#AEN5224">Deliberate Deviations from RFC 5216</a></dt>
+<dt>6.6.3. <a class="lk" href="#AEN5244">EAP Packet Validation</a></dt>
+<dt>6.6.4. <a class="lk" href="#AEN5250">Configuration</a></dt>
+<dt>6.6.5. <a class="lk" href="#AEN5337">Certificates and Identity Mapping</a></dt>
+<dt>6.6.6. <a class="lk" href="#AEN5355">EAP-Message, State, and Message-Authenticator</a></dt>
+<dt>6.6.7. <a class="lk" href="#AEN5361">Authorization, MFA, and Accounting Behavior</a></dt>
+<dt>6.6.8. <a class="lk" href="#AEN5383">Fragmentation and Size Limits</a></dt>
+<dt>6.6.9. <a class="lk" href="#AEN5389">802.1X Keying Attributes</a></dt>
+<dt>6.6.10. <a class="lk" href="#AEN5393">UDP, TCP, and TLS Transport Caveats</a></dt>
+<dt>6.6.11. <a class="lk" href="#AEN5413">Unsupported Features</a></dt>
 </dl>
 </dd>
-<dt>6.7. <a class="lk" href="#AEN5226">RADIUS EAP-TTLS/PAP</a></dt>
+<dt>6.7. <a class="lk" href="#AEN5417">RADIUS EAP-TTLS/PAP</a></dt>
 <dd>
 <dl>
-<dt>6.7.1. <a class="lk" href="#AEN5241">EAP-TTLSv0 Packet Format</a></dt>
-<dt>6.7.2. <a class="lk" href="#AEN5247">AVP Format and Bounds</a></dt>
-<dt>6.7.3. <a class="lk" href="#AEN5252">Inner PAP Authentication</a></dt>
-<dt>6.7.4. <a class="lk" href="#AEN5258">Identity and verify-client Semantics</a></dt>
-<dt>6.7.5. <a class="lk" href="#AEN5268">Keying Material and MS-MPPE</a></dt>
-<dt>6.7.6. <a class="lk" href="#AEN5273">Deliberate Deviations from RFC 5281</a></dt>
-<dt>6.7.7. <a class="lk" href="#AEN5290">TTLSv0 Cryptographic Binding and MITM Risk</a></dt>
-<dt>6.7.8. <a class="lk" href="#AEN5295">MFA, MAVIS, and Authorization Limitations</a></dt>
-<dt>6.7.9. <a class="lk" href="#AEN5303">UDP Worker Affinity and Broker</a></dt>
+<dt>6.7.1. <a class="lk" href="#AEN5432">EAP-TTLSv0 Packet Format</a></dt>
+<dt>6.7.2. <a class="lk" href="#AEN5438">AVP Format and Bounds</a></dt>
+<dt>6.7.3. <a class="lk" href="#AEN5443">Inner PAP Authentication</a></dt>
+<dt>6.7.4. <a class="lk" href="#AEN5449">Identity and verify-client Semantics</a></dt>
+<dt>6.7.5. <a class="lk" href="#AEN5459">Keying Material and MS-MPPE</a></dt>
+<dt>6.7.6. <a class="lk" href="#AEN5464">Deliberate Deviations from RFC 5281</a></dt>
+<dt>6.7.7. <a class="lk" href="#AEN5481">TTLSv0 Cryptographic Binding and MITM Risk</a></dt>
+<dt>6.7.8. <a class="lk" href="#AEN5486">MFA, MAVIS, and Authorization Limitations</a></dt>
+<dt>6.7.9. <a class="lk" href="#AEN5494">UDP Worker Affinity and Broker</a></dt>
 </dl>
 </dd>
-<dt>6.8. <a class="lk" href="#AEN5314">RADIUS Logging</a></dt>
-<dt>6.9. <a class="lk" href="#AEN5322">RADIUS Example Configurations</a></dt>
+<dt>6.8. <a class="lk" href="#AEN5505">RADIUS Logging</a></dt>
+<dt>6.9. <a class="lk" href="#AEN5513">RADIUS Example Configurations</a></dt>
 </dl>
 </dd>
-<dt>7. <a class="lk" href="#AEN5326">Debugging</a></dt>
+<dt>7. <a class="lk" href="#AEN5517">Debugging</a></dt>
 <dd>
 <dl>
-<dt>7.1. <a class="lk" href="#AEN5329">Debugging Configuration Files</a></dt>
-<dt>7.2. <a class="lk" href="#AEN5348">Trace Options</a></dt>
+<dt>7.1. <a class="lk" href="#AEN5520">Debugging Configuration Files</a></dt>
+<dt>7.2. <a class="lk" href="#AEN5539">Trace Options</a></dt>
 </dl>
 </dd>
-<dt>8. <a class="lk" href="#AEN5512">Frequently Asked Questions</a></dt>
-<dt>9. <a class="lk" href="#AEN5589">Multi-tenant setups</a></dt>
+<dt>8. <a class="lk" href="#AEN5703">Frequently Asked Questions</a></dt>
+<dt>9. <a class="lk" href="#AEN5780">Multi-tenant setups</a></dt>
 <dd>
 <dl>
-<dt>9.1. <a class="lk" href="#AEN5623">AD, Realms and Tenants</a></dt>
+<dt>9.1. <a class="lk" href="#AEN5814">AD, Realms and Tenants</a></dt>
 </dl>
 </dd>
-<dt>10. <a class="lk" href="#AEN5628">AAA rule tracing</a></dt>
-<dt>11. <a class="lk" href="#AEN5644">Bugs</a></dt>
-<dt>12. <a class="lk" href="#AEN5654">References</a></dt>
-<dt>13. <a class="lk" href="#AEN5664">Copyrights and Acknowledgements</a></dt>
+<dt>10. <a class="lk" href="#AEN5819">AAA rule tracing</a></dt>
+<dt>11. <a class="lk" href="#AEN5835">Bugs</a></dt>
+<dt>12. <a class="lk" href="#AEN5845">References</a></dt>
+<dt>13. <a class="lk" href="#AEN5855">Copyrights and Acknowledgements</a></dt>
 </dl>
 </div>
 <div class="section">
@@ -337,12 +337,13 @@
 <p>If <tt class="literal">SIGHUP</tt> is sent to a child process it will stop accepting new connections from its master process. It tells the master process that it retires, so that the master process does not count its users and passes new connections to other child processes. It will continue to serve the existing connections and terminate when idle.</p>
 </li>
 </ul>
+<p>With the <span class="bold"><b class="emphasis">spawnd</b></span> option <tt class="literal">single process = yes</tt>, one process does the work of the master and of the child process. At <tt class="literal">SIGTERM</tt> or <tt class="literal">SIGHUP</tt>, this process closes its listeners and accepts no new connections. It continues to serve the existing connections and terminates when idle. It does not read the configuration file again. The process checks for signals at each <tt class="literal">cleanup interval</tt> (default: 2 seconds).</p>
 <p>A RADIUS/UDP client without DTLS has no connection. A child process that gets no new connections from the master (after a <tt class="literal">SIGHUP</tt>, or at the <tt class="literal">retire timeout</tt>) stops reading the requests of these clients at once. A client with an unexpired EAP session is an exception: the old child process reads the EAP messages that continue its conversations until the EAP hold ends, and it drops all other requests of that client (see the EAP section). The old child process sends the replies to the requests that it already works on, and then stops serving the client. A request that the old child process did not read gets no reply, and the client sends it again. When the old child process stops serving the client, the next request goes to a new child process, with the current configuration.</p>
 <p>Sending <tt class="literal">SIGUSR1</tt> to the master process will cause it to abandon existing child processes (these will continue to serve the existing connections only) and start new child processes.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN160" id="AEN160">3.3. Running with fewer privileges</a></h3>
+<h3 class="section"><a name="AEN166" id="AEN166">3.3. Running with fewer privileges</a></h3>
 <p>The master process needs root privileges only to bind ports below 1024 and to change the user of the workers. The workers do not need root privileges for TACACS+ and RADIUS. Set a user and a group for the workers in the <tt class="literal">spawn</tt> section of <span class="bold"><b class="emphasis">spawnd</b></span>:</p>
 <pre class="screen">id = spawnd {
     listen { address = 192.0.2.10 port = 49 aaa.protocol = tacacs.tcp }
@@ -351,20 +352,60 @@
         groupid = tacacs
     }
 }</pre>
-<p><span class="bold"><b class="emphasis">spawnd</b></span> then changes the user and the group of each worker, and removes the supplementary groups. If a change fails, the worker logs an error and ends before it starts. If this occurs before a worker has read the configuration, <span class="bold"><b class="emphasis">spawnd</b></span> also ends. If <span class="bold"><b class="emphasis">spawnd</b></span> does not run as root, and the first change fails because it has no permission or because its user namespace does not map the id (<tt class="literal">EPERM</tt> or <tt class="literal">EINVAL</tt>), the workers start with the user, the group and the supplementary groups of <span class="bold"><b class="emphasis">spawnd</b></span>. The <span class="bold"><b class="emphasis">spawnd</b></span> documentation has the details. A worker reads the configuration file, writes the log files and starts the MAVIS back-ends as that user. Thus that user must be able to read the configuration file and the files that it includes, and to write to the log directories. The configuration file holds keys and passwords: give it the owner root, the group of the workers and mode 0640. The master process also reads the file. Without <tt class="literal">CAP_DAC_OVERRIDE</tt> (see the systemd example below), it cannot read a file that only the user of the workers can read. After a start, make sure that the workers run with that user and group and without supplementary groups (for example with <tt class="literal">ps -o user,group,supgrp</tt>).</p>
+<p><span class="bold"><b class="emphasis">spawnd</b></span> then changes the user and the group of each worker, and removes the supplementary groups. If a change fails, the worker logs an error and ends before it starts. If this occurs before a worker has read the configuration, <span class="bold"><b class="emphasis">spawnd</b></span> also ends. If <span class="bold"><b class="emphasis">spawnd</b></span> does not run as root, and the first change fails because it has no permission or because its user namespace does not map the id (<tt class="literal">EPERM</tt> or <tt class="literal">EINVAL</tt>), the workers start with the user, the group and the supplementary groups of <span class="bold"><b class="emphasis">spawnd</b></span>. The <span class="bold"><b class="emphasis">spawnd</b></span> documentation has the details. A worker reads the configuration file, writes the log files and starts the MAVIS back-ends as that user. Thus that user must be able to read the configuration file, the files that it includes, the TLS files of the realms (<tt class="literal">tls cert-file</tt>, <tt class="literal">tls key-file</tt>, <tt class="literal">tls cert-chain</tt> and <tt class="literal">tls ca-file</tt>) and the files of the <tt class="literal">eap</tt> blocks (<tt class="literal">cert-file</tt>, <tt class="literal">key-file</tt> and <tt class="literal">ca-file</tt>). If that user cannot read them, the realm has no certificate TLS and an EAP-TLS worker ends. A <tt class="literal">-P</tt> check as root does not find this error. With <tt class="literal">tls crl-dir</tt>, that user must be able to search the directory and its subdirectories. That user must also be able to write to the log directories. The configuration file holds keys and passwords: give it the owner root, the group of the workers and mode 0640. The master process also reads the file. Without <tt class="literal">CAP_DAC_OVERRIDE</tt> (see the systemd example below), it cannot read a file that only the user of the workers can read. After a start, make sure that the workers run with that user and group and without supplementary groups (for example with <tt class="literal">ps -o user,group,supgrp</tt>).</p>
 <p>Some functions need more privileges in the worker: <tt class="literal">source spoofing</tt> of syslog packets needs root privileges or <tt class="literal">CAP_NET_RAW</tt>, and a PAM back-end that checks local passwords can need root privileges.</p>
 <p>Bind each listener to the address of the management network (<tt class="literal">address</tt> in <tt class="literal">listen</tt>), and set <tt class="literal">aaa.protocol</tt> for each listener (see "RADIUS"). Without <tt class="literal">address</tt>, a listener takes connections on all addresses of the host.</p>
-<p>With systemd, more options of the unit limit the master process. An example, to add to the <tt class="literal">[Service]</tt> section of the unit:</p>
-<pre class="screen">CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID
+<p>The systemd units in <tt class="literal">tac_plus-ng/extra/</tt> and <tt class="literal">tac_plus/extra/</tt> start the daemon as root, but limit its capabilities with <tt class="literal">CapabilityBoundingSet=</tt>. The master process, the workers and the programs that they start can have only these capabilities. A worker with <tt class="literal">userid</tt> has none of them: the kernel clears the capabilities when the worker changes its user ID. Thus a function of a worker that needs a capability (for example <tt class="literal">source spoofing</tt>) needs a worker that runs as root.</p>
+<ul>
+<li>
+<p><tt class="literal">CAP_NET_BIND_SERVICE</tt>: listeners on ports below 1024.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_SETUID</tt> and <tt class="literal">CAP_SETGID</tt>: <tt class="literal">userid</tt> and <tt class="literal">groupid</tt> in the <tt class="literal">spawn</tt> section and in MAVIS modules.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_NET_RAW</tt>: <tt class="literal">source spoofing</tt> of syslog packets, and on Linux before version 5.7 also listeners with <tt class="literal">vrf</tt> and <tt class="literal">dns servers vrf</tt>.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_DAC_OVERRIDE</tt>: files with a mode that does not let root read or write them. Examples are a configuration file that only the worker user can read, and <tt class="literal">/etc/shadow</tt> with mode 0000 for a PAM back-end.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_CHOWN</tt>: a password change with <tt class="literal">pam_unix</tt>, which gives the new <tt class="literal">/etc/shadow</tt> the group of the old file.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_AUDIT_WRITE</tt>: the audit records of PAM. Without it, PAM logins work, but the kernel audit log gets no records of them.</p>
+</li>
+</ul>
+<p>Some functions need more capabilities:</p>
+<ul>
+<li>
+<p><tt class="literal">CAP_FOWNER</tt>: a PID file that another user than root owns. Without it, the master process cannot change the mode of the file, and it removes the file.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_KILL</tt>: a MAVIS module of the type <tt class="literal">external</tt> with <tt class="literal">userid</tt>, in a worker that runs as root. Without it, the worker cannot stop the back-end processes.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_SYS_ADMIN</tt>: a log pipe that runs <tt class="literal">ip netns exec</tt>, for example the one in <tt class="literal">tac_plus-ng/extra/tacspooflog-ng.README</tt>.</p>
+</li>
+<li>
+<p><tt class="literal">CAP_SYS_PTRACE</tt>: the debugger backtrace that the daemon starts after a crash. This backtrace is on by default. It needs <tt class="literal">CAP_SYS_PTRACE</tt> if the daemon is not dumpable (without <tt class="literal">coredump directory</tt>) or if <tt class="literal">kernel.yama.ptrace_scope</tt> is 1 or 2. The capability has an effect only in a process that runs as root (not in a worker with <tt class="literal">userid</tt>). With <tt class="literal">kernel.yama.ptrace_scope</tt> 3, the backtrace never works.</p>
+</li>
+</ul>
+<p>To add a capability, add a <tt class="literal">CapabilityBoundingSet=</tt> line with it, for example in a drop-in file (<tt class="literal">systemctl edit tac_plus-ng.service</tt>). A PAM back-end that checks local passwords (<tt class="literal">pam_unix</tt>) works when the workers run as root, because <tt class="literal">CAP_DAC_OVERRIDE</tt> lets them read <tt class="literal">/etc/shadow</tt>. With <tt class="literal">userid</tt>, <tt class="literal">pam_unix</tt> uses its helper program <tt class="literal">unix_chkpwd</tt>, which checks only the password of the user that starts it. Thus the logins of all other users fail.</p>
+<p>The init scripts in <tt class="literal">tac_plus-ng/extra/</tt> and <tt class="literal">tac_plus/extra/</tt> start the daemon with <tt class="literal">setpriv --bounding-set</tt> and the same capabilities, if they run as root and the <tt class="literal">setpriv</tt> program of util-linux is available. The variable <tt class="literal">CAPS</tt> sets the capabilities (see the <tt class="literal">spawnd</tt> documentation). The <tt class="literal">setpriv</tt> program of BusyBox cannot do this: then the script starts the daemon without this limit.</p>
+<p>To start the daemon without root, use the lines <tt class="literal">User=</tt>, <tt class="literal">Group=</tt> and <tt class="literal">AmbientCapabilities=CAP_NET_BIND_SERVICE</tt> of the systemd unit (they are comments). For <tt class="literal">source spoofing</tt>, or for <tt class="literal">vrf</tt> on Linux before version 5.7, also add <tt class="literal">CAP_NET_RAW</tt> to <tt class="literal">AmbientCapabilities=</tt>. The ambient capabilities also go to the workers, to the MAVIS back-ends and to the other programs that the daemon starts. The user must be able to read the configuration file and the other files that the workers read (see the start of this section), and to write to the log directories. <tt class="literal">spawnd</tt> cannot change the user of the workers: remove <tt class="literal">userid</tt> and <tt class="literal">groupid</tt> from the <tt class="literal">spawn</tt> section, because a change that fails can stop <tt class="literal">spawnd</tt>. A PAM back-end that checks local passwords does not work, because <tt class="literal">unix_chkpwd</tt> checks only the password of that user. On macOS, <tt class="literal">launchd</tt> has no capability sets: use the keys <tt class="literal">UserName</tt> and <tt class="literal">GroupName</tt> for a start without root, and a PID file in a directory that this user can write to.</p>
+<p>More options of the systemd unit limit the daemon. The shipped units have them as comments, because they depend on the site. An example, with the lines of the shipped unit:</p>
+<pre class="screen">CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_AUDIT_WRITE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/log/tac_plus-ng /run
 LimitCORE=0</pre>
-<p>Adapt this example to the site. <tt class="literal">CapabilityBoundingSet=</tt> keeps only the capabilities that the master process needs for the ports and for <tt class="literal">userid</tt> and <tt class="literal">groupid</tt>. A listener with <tt class="literal">vrf</tt> can also need <tt class="literal">CAP_NET_RAW</tt>. With <tt class="literal">NoNewPrivileges=</tt>, set-user-ID and set-group-ID programs run without their extra privileges. For example, <tt class="literal">sudo</tt> in a log pipe and the password helper of <tt class="literal">pam_unix</tt> do not work. <tt class="literal">ProtectSystem=strict</tt> makes the file system read-only for the daemon: <tt class="literal">ReadWritePaths=</tt> must name the log directories, the directory of the PID file and the other directories that the daemon writes to. Make these directories before the start, and give the worker user write access to the log directories. <tt class="literal">LimitCORE=0</tt> stops the core files that the kernel writes to a file. Core files can hold keys and passwords. A <tt class="literal">kernel.core_pattern</tt> that sends cores to a program (for example systemd-coredump) has its own settings. Do not use it together with <tt class="literal">coredump directory</tt>. The limit also applies to the MAVIS back-ends and to the other programs that the daemon starts. Without <tt class="literal">coredump directory</tt>, the daemon processes are not dumpable (see "Process-specific options"), but the programs that they start are. To limit debugger access to all processes, set <tt class="literal">kernel.yama.ptrace_scope</tt> to 1 or more. The kernel can write memory pages of the daemon to swap space: encrypt the swap space or turn it off.</p>
+<p>Adapt this example to the site. With <tt class="literal">NoNewPrivileges=</tt>, set-user-ID and set-group-ID programs run without their extra rights. For example, <tt class="literal">sudo</tt> in a log pipe and the password helper of <tt class="literal">pam_unix</tt> do not work. <tt class="literal">ProtectSystem=strict</tt> makes the file system read-only for the daemon: <tt class="literal">ReadWritePaths=</tt> must name the log directories, the directory of the PID file and the other directories that the daemon writes to. Make these directories before the start, and give the worker user write access to the log directories. <tt class="literal">LimitCORE=0</tt> stops the core files that the kernel writes to a file. Core files can hold keys and passwords. A <tt class="literal">kernel.core_pattern</tt> that sends cores to a program (for example systemd-coredump) has its own settings. Do not use it together with <tt class="literal">coredump directory</tt>. The limit also applies to the MAVIS back-ends and to the other programs that the daemon starts. Without <tt class="literal">coredump directory</tt>, the daemon processes are not dumpable (see "Process-specific options"). The C back-ends and the Python back-ends of MAVIS are not dumpable either. The Perl back-ends and the other programs that the daemon starts are dumpable. To limit debugger access to all processes, set <tt class="literal">kernel.yama.ptrace_scope</tt> to 1 or more. The kernel can write memory pages of the daemon to swap space: encrypt the swap space or turn it off.</p>
+<p>The service files in <tt class="literal">tac_plus-ng/extra/</tt> set the core file limit to 0: <tt class="literal">LimitCORE=0</tt> in the systemd unit, <tt class="literal">ulimit -c</tt> with the variable <tt class="literal">CORELIMIT</tt> in the init script and the <tt class="literal">Core</tt> resource limits in the launchd file. If you set <tt class="literal">coredump directory</tt>, change the limit in the service file (see "Process-specific options").</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN203" id="AEN203">3.4. Event mechanism selection</a></h3>
+<h3 class="section"><a name="AEN312" id="AEN312">3.4. Event mechanism selection</a></h3>
 <p>Several level-triggered event mechanisms are supported. By default, the one best suited for your operating system will be used. However, you may set the environment variable <tt class="literal">IO_POLL_MECHANISM</tt> to select a specific one.</p>
 <p>The following event mechanisms are supported (in order of preference):</p>
 <ul>
@@ -392,11 +433,11 @@ LimitCORE=0</pre>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN229" id="AEN229">4. Configuration</a></h2>
+<h2 class="section"><a name="AEN338" id="AEN338">4. Configuration</a></h2>
 <p>The daemon is configured using a text file. Let's have a look at a sample configuration first, before digging into the various configuration directives.</p>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN232" id="AEN232">4.1. Sample Configuration</a></h3>
+<h3 class="section"><a name="AEN341" id="AEN341">4.1. Sample Configuration</a></h3>
 <p>A single configuration file is sufficient for configuring quite everything: the <span class="bold"><b class="emphasis">spawnd</b></span> connection broker, <span class="bold"><b class="emphasis">tac_plus-ng</b></span> and the <span class="emphasis"><i class="emphasis">MAVIS</i></span> authentication and authorization back-end.</p>
 <p>The daemon supports <span class="emphasis"><i class="emphasis">shebang</i></span> syntax. If the configuration file is executable and starts with</p>
 <pre class="screen">#!/usr/local/sbin/tac_plus-ng</pre>
@@ -602,7 +643,7 @@ LimitCORE=0</pre>
 }</pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN286" id="AEN286">4.2. Configuration directives</a></h3>
+<h3 class="section"><a name="AEN395" id="AEN395">4.2. Configuration directives</a></h3>
 <p>Configuration options include</p>
 <ol type="1">
 <li>
@@ -659,11 +700,11 @@ The reasoning behind that non-random order is that parts of the configuration ma
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN334" id="AEN334">4.2.1. Global options</a></h4>
+<h4 class="section"><a name="AEN443" id="AEN443">4.2.1. Global options</a></h4>
 <p>The global configuration section may contain the following configuration directives, plus the <span class="emphasis"><i class="emphasis">realm</i></span> options detailed in the next section. <span class="emphasis"><i class="emphasis">realm</i></span> confiurations at global level are implicitely assigned to the <span class="emphasis"><i class="emphasis">default</i></span> realm and will be inherited by sub-realms.</p>
 <div class="section">
 <hr>
-<h5 class="section"><a name="AEN340" id="AEN340">4.2.1.1. Limits and timeouts</a></h5>
+<h5 class="section"><a name="AEN449" id="AEN449">4.2.1.1. Limits and timeouts</a></h5>
 <p>A number of global limits and timeouts may be specified exclusively at global level:</p>
 <ul>
 <li>
@@ -705,7 +746,7 @@ The reasoning behind that non-random order is that parts of the configuration ma
 </div>
 <div class="section">
 <hr>
-<h5 class="section"><a name="AEN388" id="AEN388">4.2.1.2. DNS</a></h5>
+<h5 class="section"><a name="AEN497" id="AEN497">4.2.1.2. DNS</a></h5>
 <p><span class="bold"><b class="emphasis">tac_plus-ng</b></span> can make use of both static and dynamic (via <a class="lk" href="https://c-ares.org/" target="_top">c-ares</a>) DNS entries. Configuration options at global (and realm) level are:</p>
 <ul>
 <li>
@@ -748,20 +789,21 @@ device router.example.com {
 </div>
 <div class="section">
 <hr>
-<h5 class="section"><a name="AEN457" id="AEN457">4.2.1.3. Process-specific options</a></h5>
+<h5 class="section"><a name="AEN566" id="AEN566">4.2.1.3. Process-specific options</a></h5>
 <p>There are a couple of process-specific options available:</p>
 <ul>
 <li>
 <p><tt class="literal">coredump directory =</tt> <span class="emphasis"><i class="emphasis">directory</i></span></p>
 <p>Dump cores to <span class="emphasis"><i class="emphasis">directory</i></span>. You really shouldn't need this.</p>
 <p>The daemon does not change the core file size limit (<tt class="literal">RLIMIT_CORE</tt>). The kernel writes a core file to the directory only if the soft limit of the worker process is above 0. Set the limit before the start of the daemon, for example with <tt class="literal">ulimit -c unlimited</tt> in the start script or with <tt class="literal">LimitCORE=infinity</tt> in a systemd unit. The kernel settings for core files also apply (for example <tt class="literal">kernel.core_pattern</tt> on Linux).</p>
-<p>The memory of the daemon processes holds passwords and keys. On Linux, without <tt class="literal">coredump directory</tt>, the master process (<span class="bold"><b class="emphasis">spawnd</b></span>), the workers and a daemon in single process mode clear their dumpable flag (<tt class="literal">prctl(PR_SET_DUMPABLE)</tt>) after they read the configuration. Then the kernel writes no core file for them, and other processes of the same user cannot read their memory (for example <tt class="literal">/proc/</tt><span class="emphasis"><i class="emphasis">pid</i></span><tt class="literal">/mem</tt>) or attach a debugger. Only a process with <tt class="literal">CAP_SYS_PTRACE</tt> can do this. Thus the debugger backtrace that the daemon starts after a crash also needs <tt class="literal">CAP_SYS_PTRACE</tt>. With <tt class="literal">coredump directory</tt>, the processes keep the dumpable flag that the kernel set. <span class="bold"><b class="emphasis">spawnd</b></span> reads the option from its own section, the workers from the <tt class="literal">id = tac_plus-ng</tt> section. Put the option at the top level of the configuration file, before the <tt class="literal">id</tt> sections, to set it for all processes. A program that the daemon starts with <tt class="literal">exec</tt> (a MAVIS back-end, a log command) gets the flag from the kernel again: it is dumpable. On other systems, the daemon does not change the flag.</p>
+<p>Without <tt class="literal">coredump directory</tt>, the MAVIS modules <tt class="literal">external</tt> and <tt class="literal">external-mt</tt> start each back-end with a core file size limit of 0, for the soft limit and for the hard limit. With <tt class="literal">coredump directory</tt>, a back-end gets the limits of the worker.</p>
+<p>The memory of the daemon processes holds passwords and keys. On Linux, without <tt class="literal">coredump directory</tt>, the master process (<span class="bold"><b class="emphasis">spawnd</b></span>), the workers and a daemon in single process mode clear their dumpable flag (<tt class="literal">prctl(PR_SET_DUMPABLE)</tt>) after they read the configuration. Then the kernel writes no core file for them, and other processes of the same user cannot read their memory (for example <tt class="literal">/proc/</tt><span class="emphasis"><i class="emphasis">pid</i></span><tt class="literal">/mem</tt>) or attach a debugger. Only a process with <tt class="literal">CAP_SYS_PTRACE</tt> can do this. Thus the debugger backtrace that the daemon starts after a crash also needs <tt class="literal">CAP_SYS_PTRACE</tt>. With <tt class="literal">coredump directory</tt>, the processes keep the dumpable flag that the kernel set. <span class="bold"><b class="emphasis">spawnd</b></span> reads the option from its own section, the workers from the <tt class="literal">id = tac_plus-ng</tt> section. Put the option at the top level of the configuration file, before the <tt class="literal">id</tt> sections, to set it for all processes. A program that the daemon starts with <tt class="literal">exec</tt> (a MAVIS back-end, a log command) gets the flag from the kernel again: it is dumpable. Thus the <tt class="literal">external</tt> and <tt class="literal">external-mt</tt> modules start each back-end with the environment variable <tt class="literal">MAVIS_NODUMP=1</tt> when <tt class="literal">coredump directory</tt> is not set. With this variable, the C back-ends (<tt class="literal">ldapmavis-mt</tt>, <tt class="literal">pammavis</tt>, <tt class="literal">pammavis-mt</tt>, <tt class="literal">radmavis</tt>, <tt class="literal">radmavis-mt</tt>) and the Python back-ends (<tt class="literal">mavis.py</tt>) clear the flag at their start. The Perl back-ends and a log command keep the flag. On other systems, the daemon and the back-ends do not change the flag.</p>
 </li>
 </ul>
 </div>
 <div class="section">
 <hr>
-<h5 class="section"><a name="AEN486" id="AEN486">4.2.1.4. Railroad Diagrams</a></h5>
+<h5 class="section"><a name="AEN610" id="AEN610">4.2.1.4. Railroad Diagrams</a></h5>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/GlobalDecl.svg"></p>
 <div class="caption">
@@ -773,7 +815,7 @@ device router.example.com {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN495" id="AEN495">4.3. Realms</a></h3>
+<h3 class="section"><a name="AEN619" id="AEN619">4.3. Realms</a></h3>
 <p>Bascially, realms are containers to logically separate configuration sets. At top-level, there's the default realm (called <tt class="literal">default</tt> internally). Realms pass on most configurations (e.g. logging, users (if there are no users defined in that realm scope), groups, profiles) to their sub-realms.</p>
 <p>Realm selection is intially based on <span class="bold"><b class="emphasis">spawnd</b></span> configuration:</p>
 <pre class="screen">spawnd = {
@@ -790,7 +832,7 @@ device router.example.com {
 <p>at top configuration level. Realms cover devices, users, groups, profiles, rulesets, times, <span class="emphasis"><i class="emphasis">MAVIS</i></span> configurations other configuration options.</p>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN516" id="AEN516">4.3.1. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN640" id="AEN640">4.3.1. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/RealmDecl.svg"></p>
 <div class="caption">
@@ -801,12 +843,12 @@ device router.example.com {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN525" id="AEN525">4.4. Realm attributes</a></h3>
+<h3 class="section"><a name="AEN649" id="AEN649">4.4. Realm attributes</a></h3>
 <p>The following options may be specified at <span class="emphasis"><i class="emphasis">realm</i></span> level. This includes the <tt class="literal">default</tt> <span class="emphasis"><i class="emphasis">realm</i></span>:</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN531" id="AEN531">4.5. Logging</a></h3>
+<h3 class="section"><a name="AEN655" id="AEN655">4.5. Logging</a></h3>
 <p>Logging options defined in the top-level <tt class="literal">default</tt> realm will be shared with sub-realms unless the sub-realm has its own logging configuration. The software provides logs for</p>
 <ul>
 <li>
@@ -891,7 +933,7 @@ device router.example.com {
 <p>Logging non-session related output to <tt class="literal">syslogd</tt><span class="emphasis"><i class="emphasis">(8)</i></span> can be disabled using</p>
 <pre class="screen">syslog default = deny</pre>
 <p>Also, a log filter can be set using <tt class="literal">syslog filter =</tt> <span class="emphasis"><i class="emphasis">number</i></span>, where <span class="emphasis"><i class="emphasis">number</i></span> is a binary <tt class="literal">OR</tt> of message class values:</p>
-<div class="informaltable"><a name="AEN597" id="AEN597"></a>
+<div class="informaltable"><a name="AEN721" id="AEN721"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="5%" title="col1">
 <col width="5%" title="col2">
@@ -963,7 +1005,7 @@ device router.example.com {
 <li>
 <p>( <tt class="literal">authentication</tt> | <tt class="literal">authorization</tt> | <tt class="literal">accounting</tt> <tt class="literal">radius.authorization</tt> | <tt class="literal">radius.accounting</tt> ) <tt class="literal">format =</tt> <span class="emphasis"><i class="emphasis">string</i></span></p>
 <p>This defines the logging format. <tt class="literal">strftime(3)</tt> conversions are recognized. The following variables are resolved:</p>
-<div class="informaltable"><a name="AEN675" id="AEN675"></a>
+<div class="informaltable"><a name="AEN799" id="AEN799"></a>
 <table border="1" class="CALSTABLE">
 <col width="35%" title="col1">
 <col width="65%" title="col2">
@@ -1283,7 +1325,7 @@ postfix = ""
 postfix = "\n"
 separator = "\t"
 </pre>
-<div class="informaltable"><a name="AEN1074" id="AEN1074"></a>
+<div class="informaltable"><a name="AEN1198" id="AEN1198"></a>
 <table border="1" class="CALSTABLE">
 <col width="50%" title="col1">
 <col width="50%" title="col2">
@@ -1406,7 +1448,7 @@ separator = "\t"
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN1196" id="AEN1196">4.5.1. Accounting</a></h4>
+<h4 class="section"><a name="AEN1320" id="AEN1320">4.5.1. Accounting</a></h4>
 <p>All accounting records are written, as text, to the file (or command) specified with the <tt class="literal">accounting log</tt> directive.</p>
 <p>Accounting records are text lines containing tab-separated fields. The default for text files is:</p>
 <ul>
@@ -1446,7 +1488,7 @@ separator = "\t"
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN1224" id="AEN1224">4.5.2. Spoofing Syslog Packets</a></h4>
+<h4 class="section"><a name="AEN1348" id="AEN1348">4.5.2. Spoofing Syslog Packets</a></h4>
 <p>The script <tt class="literal">tacspooflog-ng.pl</tt> (which comes bundled with this distribution, have a look at the <tt class="literal">tac_plus-ng/extra/</tt> directory) may be used to make <tt class="literal">syslogd</tt> believe that logs come straight from your router, not from <tt class="literal">tac_plus-ng</tt>.</p>
 <p>E.g., if your <tt class="literal">syslogd</tt> is listening on <tt class="literal">127.0.0.1</tt>, you may try:</p>
 <pre class="screen">  access log = "|exec sudo /path/to/tacspooflog-ng.pl 127.0.0.1"</pre>
@@ -1457,11 +1499,11 @@ separator = "\t"
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN1241" id="AEN1241">4.6. User Messages</a></h3>
+<h3 class="section"><a name="AEN1365" id="AEN1365">4.6. User Messages</a></h3>
 <p>User messages, e.g. the <tt class="literal">Username</tt> prompt, can be customized, both at device and realm level:</p>
 <pre class="screen">message USERNAME = "Utilisateur: "</pre>
 <p>Supported messages and their defaults:</p>
-<div class="informaltable"><a name="AEN1247" id="AEN1247"></a>
+<div class="informaltable"><a name="AEN1371" id="AEN1371"></a>
 <table border="1" class="CALSTABLE">
 <col width="35%" title="col1">
 <col width="65%" title="col2">
@@ -1567,7 +1609,7 @@ separator = "\t"
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN1368" id="AEN1368">4.7. Limits and timeouts</a></h3>
+<h3 class="section"><a name="AEN1492" id="AEN1492">4.7. Limits and timeouts</a></h3>
 <p>A number of global limits and timeouts may be specified at realm and global level:</p>
 <ul>
 <li>
@@ -1598,7 +1640,7 @@ separator = "\t"
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN1406" id="AEN1406">4.7.1. Authentication</a></h4>
+<h4 class="section"><a name="AEN1530" id="AEN1530">4.7.1. Authentication</a></h4>
 <ul>
 <li>
 <p><tt class="literal">password acl =</tt> <span class="emphasis"><i class="emphasis">acl</i></span></p>
@@ -1717,7 +1759,7 @@ enable user acl = custom_enable_acl</pre></li>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN1513" id="AEN1513">4.7.2. User back-end options</a></h4>
+<h4 class="section"><a name="AEN1637" id="AEN1637">4.7.2. User back-end options</a></h4>
 <p>These options are relevant for configuring the MAVIS user back-end:</p>
 <ul>
 <li>
@@ -1774,7 +1816,7 @@ enable user acl = custom_enable_acl</pre></li>
 </li>
 </ul>
 <p>Only an <tt class="literal">OK</tt> answer to the <tt class="literal">CRL</tt> request lets the certificate pass. An <tt class="literal">OK</tt> answer to a <tt class="literal">HOST</tt> or <tt class="literal">INFO</tt> request does not:</p>
-<div class="informaltable"><a name="AEN1625" id="AEN1625"></a>
+<div class="informaltable"><a name="AEN1749" id="AEN1749"></a>
 <table border="1" class="CALSTABLE">
 <col width="50%" title="col1">
 <col width="50%" title="col2">
@@ -1835,7 +1877,7 @@ enable user acl = custom_enable_acl</pre></li>
 </li>
 <li>
 <p><tt class="literal">mavis cache timeout =</tt> <span class="emphasis"><i class="emphasis">s</i></span></p>
-<p>Cache MAVIS authentication data for <span class="emphasis"><i class="emphasis">s</i></span> seconds. If <span class="emphasis"><i class="emphasis">s</i></span> is set to a value smaller than <tt class="literal">11</tt>, the dynamic user object is valid for the current TACACS+ session only. This also applies to a negative value and to the default realm. Default is <tt class="literal">120</tt> seconds. By default, the daemon does not keep the password of a user from a back-end that sends <tt class="literal">PASSWORD_ONESHOT</tt>: each password login of that user goes to the back-end. In the cache period, an empty password at an ASCII login then does not start the password change dialog for that user. <tt class="literal">mavis authcache</tt> changes this. <tt class="literal">ldapmavis-mt</tt>, <tt class="literal">mavis_tacplus-ng_ldap.pl</tt>, <tt class="literal">mavis_tacplus_ldap.pl</tt>, <tt class="literal">mavis_tacplus_ads.pl</tt>, <tt class="literal">mavis_ldap_authonly.pl</tt>, <tt class="literal">mavis_tacplus_ldap.py</tt>, <tt class="literal">pammavis</tt>, <tt class="literal">pammavis-mt</tt>, <tt class="literal">mavis_tacplus_passwd.pl</tt>, <tt class="literal">mavis_tacplus_shadow.pl</tt>, <tt class="literal">mavis_tacplus_opie.pl</tt>, <tt class="literal">mavis_tacplus_sms.pl</tt>, <tt class="literal">radmavis</tt>, <tt class="literal">radmavis-mt</tt> and <tt class="literal">mavis_tacplus_radius.pl</tt> send it.</p>
+<p>Cache MAVIS authentication data for <span class="emphasis"><i class="emphasis">s</i></span> seconds. If <span class="emphasis"><i class="emphasis">s</i></span> is set to a value smaller than <tt class="literal">11</tt>, the dynamic user object is valid for the current TACACS+ session only. This also applies to a negative value and to the default realm. Default is <tt class="literal">120</tt> seconds. For each module chain, the cache keeps one answer for a user for all devices of the realm. For a back-end whose answer depends on the device, see the section <span class="emphasis"><i class="emphasis">Realm Inheritance</i></span>. By default, the daemon does not keep the password of a user from a back-end that sends <tt class="literal">PASSWORD_ONESHOT</tt>: each password login of that user goes to the back-end. In the cache period, an empty password at an ASCII login then does not start the password change dialog for that user. <tt class="literal">mavis authcache</tt> changes this. <tt class="literal">ldapmavis-mt</tt>, <tt class="literal">mavis_tacplus-ng_ldap.pl</tt>, <tt class="literal">mavis_tacplus_ldap.pl</tt>, <tt class="literal">mavis_tacplus_ads.pl</tt>, <tt class="literal">mavis_ldap_authonly.pl</tt>, <tt class="literal">mavis_tacplus_ldap.py</tt>, <tt class="literal">pammavis</tt>, <tt class="literal">pammavis-mt</tt>, <tt class="literal">mavis_tacplus_passwd.pl</tt>, <tt class="literal">mavis_tacplus_shadow.pl</tt>, <tt class="literal">mavis_tacplus_opie.pl</tt>, <tt class="literal">mavis_tacplus_sms.pl</tt>, <tt class="literal">radmavis</tt>, <tt class="literal">radmavis-mt</tt> and <tt class="literal">mavis_tacplus_radius.pl</tt> send it.</p>
 </li>
 <li>
 <p><tt class="literal">mavis noauthcache</tt></p>
@@ -1897,7 +1939,7 @@ mavis user filter = __internal__username_acl__ </pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN1833" id="AEN1833">4.7.3. TLS and DTLS</a></h4>
+<h4 class="section"><a name="AEN1958" id="AEN1958">4.7.3. TLS and DTLS</a></h4>
 <p>TACACS+ over TLS1.3 is supported, as is RADIUS over both TLS and DTLS. Availability of these features may depend on your OpenSSL version.</p>
 <p>A build with LibreSSL does not have all features. These features need OpenSSL:</p>
 <ul>
@@ -1997,7 +2039,7 @@ mavis user filter = __internal__username_acl__ </pre>
 </li>
 <li>
 <p><tt class="literal">tls crl-dir =</tt> <span class="emphasis"><i class="emphasis">directory</i></span></p>
-<p>Turns on a revocation check of client certificates. The daemon does not read CRL files. It looks for a file with the name <span class="emphasis"><i class="emphasis">directory</i></span><tt class="literal">/</tt><span class="emphasis"><i class="emphasis">aki</i></span><tt class="literal">/</tt><span class="emphasis"><i class="emphasis">serial</i></span>. <span class="emphasis"><i class="emphasis">aki</i></span> is the authority key identifier of the certificate, <span class="emphasis"><i class="emphasis">serial</i></span> is its serial number, both in lower-case hex digits. For a certificate without an authority key identifier, <span class="emphasis"><i class="emphasis">aki</i></span> is the MD5 hash of the issuer name. If the file exists, the daemon refuses the connection and logs <tt class="literal">peer cert revoked</tt>. The worker processes must have search access to the directories. The daemon also does this check for each CA certificate that the client sends with its certificate (<tt class="literal">ca cert revoked</tt>), but not for the CAs from <tt class="literal">tls ca-file</tt>.</p>
+<p>Turns on a revocation check of client certificates. The daemon does not read CRL files. It looks for a file with the name <span class="emphasis"><i class="emphasis">directory</i></span><tt class="literal">/</tt><span class="emphasis"><i class="emphasis">aki</i></span><tt class="literal">/</tt><span class="emphasis"><i class="emphasis">serial</i></span>. <span class="emphasis"><i class="emphasis">aki</i></span> is the authority key identifier of the certificate, <span class="emphasis"><i class="emphasis">serial</i></span> is its serial number, both in lower-case hex digits. For a certificate without an authority key identifier, <span class="emphasis"><i class="emphasis">aki</i></span> is the MD5 hash of the issuer name. If the issuer name of such a certificate is empty, or the daemon cannot print it, the daemon refuses the connection and logs <tt class="literal">cert issuer name not printable</tt>. If the file exists, the daemon refuses the connection and logs <tt class="literal">peer cert revoked</tt>. The worker processes must have search access to the directories. An error other than a missing file refuses the certificate: the daemon logs the error and <tt class="literal">crl-dir lookup failed</tt>. The daemon also does this check for each CA certificate that the client sends with its certificate (<tt class="literal">ca cert revoked</tt>), but not for the CAs from <tt class="literal">tls ca-file</tt>.</p>
 <p><tt class="literal">mavis_tacplus-ng_crl.pl --update --basedir=</tt><span class="emphasis"><i class="emphasis">directory</i></span> <span class="emphasis"><i class="emphasis">crl-url</i></span> gets a CRL (DER format) and makes these files. Run it regularly, for example from cron. The module needs the directory, also without <tt class="literal">--update</tt>: give <tt class="literal">--basedir</tt> or the environment variable <tt class="literal">BASEDIR</tt>. If both are set, <tt class="literal">--basedir</tt> applies. Only the user of the update must have write access to this directory. The update makes each file only if it does not exist, and it does not follow a link. A link in the place of a file or of an <span class="emphasis"><i class="emphasis">aki</i></span> directory stops the update with an error. It makes only the directories of the authority key identifiers in the CRL, not the MD5 directories. It does not remove the files of an older CRL. With <tt class="literal">--ca=</tt><span class="emphasis"><i class="emphasis">ca-certificate</i></span> (PEM format), the update stops with an error unless <tt class="literal">openssl</tt> verifies the CRL. For this check, <tt class="literal">openssl</tt> uses this CA certificate and also its default CA certificates (for example the CA certificates of the system). The update also stops with an error if the CRL has no authority key identifier, or if that extension has no key identifier. It also stops if the module cannot make a directory or a file. Make sure that the update made the files.</p>
 <p>The check applies only with <tt class="literal">tls.peer.cert.validation</tt> <tt class="literal">cert</tt> or <tt class="literal">any</tt> (the default). A child realm without its own <tt class="literal">tls crl-dir</tt> uses the directory of its parent realm.</p>
 </li>
@@ -2095,7 +2137,7 @@ tls psk key = 0123456789abcdef0123456789abcdef # hex</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2191" id="AEN2191">4.8. Miscellaneous</a></h3>
+<h3 class="section"><a name="AEN2318" id="AEN2318">4.8. Miscellaneous</a></h3>
 <p>In realm or host context:</p>
 <ul>
 <li>
@@ -2148,9 +2190,9 @@ backend backendtacplus
 }</pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2247" id="AEN2247">4.9. Realm Inheritance</a></h3>
+<h3 class="section"><a name="AEN2374" id="AEN2374">4.9. Realm Inheritance</a></h3>
 <p>Realms inherit quite some configuration from their parent realm:</p>
-<div class="informaltable"><a name="AEN2250" id="AEN2250"></a>
+<div class="informaltable"><a name="AEN2377" id="AEN2377"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="20%" title="col1">
 <col width="80%" title="col2">
@@ -2214,10 +2256,11 @@ backend backendtacplus
 </div>
 <p>A realm without a <tt class="literal">mavis module</tt> uses the module of the nearest parent realm that has one. <tt class="literal">mavis backend acl</tt> can change this choice. The <tt class="literal">REALM</tt> attribute of a query is the name of the session realm, also when the module is in a parent realm. The <tt class="literal">user backend</tt> setting of the session realm decides if the daemon asks the module for a user that the configuration does not define. A cached MAVIS user belongs to the realm of the session that sent the query, and to the module chain of the realm that the session selected (all <tt class="literal">mavis module</tt> declarations of one realm). The daemon parses the answer in the session realm. Each realm caches its own MAVIS users. A realm can have a cached entry with the same user name for each module chain. A session uses only the entries of its module chain (see <tt class="literal">mavis backend acl</tt>). This also applies to the cached MAB endpoints. The daemon looks for static users (<tt class="literal">user</tt> declarations in the configuration) by name in the current realm, then in each parent realm.</p>
 <p>A password change expires the cached entries of that user name in all realms. A pending password change prevents new cache entries for that user name in all realms. The backend can finish a change that it has after the session disconnects. A change that waits for a free child process of an <tt class="literal">external</tt> module ends with the session. After the session ends, the <tt class="literal">remote</tt> module does not send a change again. It waits for the reply to the last copy until its timeout. After the session ends, a new child process of an <tt class="literal">external</tt> or <tt class="literal">external-mt</tt> module does not get a change when the child process that has it ends before it answers. The module then answers the change with a backend error. This also applies when an earlier module gives the change to the next module after the session ends. If the request times out, the outcome is unknown. The cache for that user name stays disabled until the worker ends. Each worker process has its own cache. After a password change, the other worker processes, and other servers, can accept the old password from their cache until their cache entry expires. A later answer from the backend for that user can extend the cache entry. If this is not acceptable, set a short <tt class="literal">mavis cache timeout</tt>, or <tt class="literal">mavis cache timeout = 0</tt> (no cache), in all realms that use the backend. <tt class="literal">mavis noauthcache</tt> keeps the password that the user enters out of the cache, but not a password in the profile of an answer. Then also a login with an empty password does not start the password change dialog for a cached user. <tt class="literal">mavis authcache</tt> keeps the password also when the <tt class="literal">AUTH</tt> or <tt class="literal">CHPW</tt> answer has <tt class="literal">PASSWORD_ONESHOT</tt>. Then, after a password change in the back-end, the old password can log in until the cache entry expires. The <tt class="literal">tacinfo_cache</tt> module keeps the successful INFO answers on disk. With the default <tt class="literal">hash</tt>, it also writes a successful AUTH answer to the file that INFO reads. When the module sees an INFO or AUTH answer that asks the user to change the password, it removes that file. A password change does not remove these answers. A <tt class="literal">mavis cache timeout</tt> does not apply to them, but the <tt class="literal">user cache timeout</tt> of the module does (default: 120 seconds). Do not put a password into the profile of an INFO or AUTH answer.</p>
+<p>The key of a cached MAVIS user is the user name and the module chain. The key does not include the device. A new <tt class="literal">INFO</tt> or <tt class="literal">AUTH</tt> answer for the user that the daemon caches, for example the answer of a login on another device, replaces the cached entry. With <tt class="literal">mavis authcache</tt>, a login that the cache answers sends no <tt class="literal">AUTH</tt> query: the login then also gets the cached answer. Some back-ends give an answer that depends on the device: they read the device address (<tt class="literal">SERVERIP</tt>) of the query. Examples are <tt class="literal">mavis_tacplus_radius.pl</tt> with the <tt class="literal">Authen::Radius</tt> Perl module and a RADIUS server that has a policy for each NAS (the script then sends an IPv4 device address as <tt class="literal">NAS-IP-Address</tt>), and a script back-end that reads the device address. For such a back-end, set <tt class="literal">mavis cache timeout = 0</tt> in all realms that use the back-end, also in a child realm that sets its own <tt class="literal">mavis cache timeout</tt>. Else, in the cache period, a device can get the answer that another device got at the last login of the user, for example another profile. To keep a cache for such a back-end, use the <tt class="literal">tacinfo_cache</tt> module with its default <tt class="literal">hash</tt>. Do this only if all requests with the same hash need the same answer, and if the kept answer is sufficient for each later authorization. The module answers an authorization from the kept user attributes. It does not keep the command (<tt class="literal">ARGS</tt>), <tt class="literal">VERDICT</tt> or <tt class="literal">RARGS</tt>, and the default hash does not include the <tt class="literal">CUSTOM</tt> attributes. This hash includes the device address, thus the module keeps an answer for each device. The default hash also includes the client address (<tt class="literal">IPADDR</tt>) and the certificate data. The daemon sends <tt class="literal">IPADDR</tt> only if it accepts the client address of the request as valid. It sends the text that the device sent. If <tt class="literal">IPADDR</tt> in the authorization is different from the login (another text, or no <tt class="literal">IPADDR</tt>), the hash is different. If the module has no file for this hash, or only an expired file, the INFO query goes to the back-end. A RADIUS back-end cannot answer it. If the module has a file for this hash from an earlier login that is not expired, it gives the answer of that login. If the client address and the certificate do not change the answer, <tt class="literal">hash = USER,REALM,SERVERIP</tt> keeps one answer for each device. <tt class="literal">radmavis</tt> and <tt class="literal">radmavis-mt</tt> do not send the device address to the RADIUS server, and the LDAP back-ends do not read the device address or the client address: their answer does not depend on the device.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2319" id="AEN2319">4.10. Railroad Diagrams</a></h3>
+<h3 class="section"><a name="AEN2470" id="AEN2470">4.10. Railroad Diagrams</a></h3>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/RealmAttr.svg"></p>
 <div class="caption">
@@ -2233,7 +2276,7 @@ backend backendtacplus
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2335" id="AEN2335">4.11. Networks</a></h3>
+<h3 class="section"><a name="AEN2486" id="AEN2486">4.11. Networks</a></h3>
 <p>Networks consist of IP addresses or other networks. They may overlap. Networks can be used in ACLs. The parent of a network may be set either implicitly (by defining it it parent context) or explicitly.</p>
 <p>Network blocks can nest at most 4096 levels. A <tt class="literal">parent =</tt> assignment is a parse error when the network and its parents are then more than 4096 levels.</p>
 <pre class="screen">  net home {
@@ -2246,7 +2289,7 @@ backend backendtacplus
   }</pre>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2341" id="AEN2341">4.11.1. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN2492" id="AEN2492">4.11.1. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/NetDecl.svg"></p>
 <div class="caption">
@@ -2263,7 +2306,7 @@ backend backendtacplus
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2357" id="AEN2357">4.12. Devices (Hosts)</a></h3>
+<h3 class="section"><a name="AEN2508" id="AEN2508">4.12. Devices (Hosts)</a></h3>
 <p>The daemon will talk to known NAS addresses only. Connections from unknown addresses will be rejected.</p>
 <p>If you want <span class="bold"><b class="emphasis">tac_plus-ng</b></span> to encrypt its packets (and you almost certainly <span class="emphasis"><i class="emphasis">do</i></span> want this, as there can be usernames and passwords contained in there), then you'll have to specify an (non-empty) encryption key. The identical key must also be configured on any NAS which communicates with tac_plus.</p>
 <p>To specify a global key, use a statement similar to</p>
@@ -2415,7 +2458,7 @@ tacacs-server host 192.168.0.1 single-connection key your key here</pre>
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2545" id="AEN2545">4.12.1. Timeouts</a></h4>
+<h4 class="section"><a name="AEN2696" id="AEN2696">4.12.1. Timeouts</a></h4>
 <p>The connection timeout may be specified:</p>
 <ul>
 <li>
@@ -2426,7 +2469,7 @@ tacacs-server host 192.168.0.1 single-connection key your key here</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2555" id="AEN2555">4.12.2. Authentication</a></h4>
+<h4 class="section"><a name="AEN2706" id="AEN2706">4.12.2. Authentication</a></h4>
 <p>The following authentication related directives are available at device object level:</p>
 <ul>
 <li>
@@ -2438,6 +2481,7 @@ tacacs-server host 192.168.0.1 single-connection key your key here</pre>
 <p>This directive may be used to set device specific enable passwords, to use the <span class="emphasis"><i class="emphasis">login</i></span> password, or to permit (without password) or refuse any enable attempt. <span class="emphasis"><i class="emphasis">level</i></span> defaults to 15.</p>
 <p><tt class="literal">error</tt> rejects the enable attempt with a TACACS+ error status. This will likely instruct your device to fall back to its local enable password.</p>
 <p>Enable passwords specified at device level have a lower precedence as those defined at user or profile level.</p>
+<p>If the enable request has a user name and the user stays unknown after a MAVIS user lookup without an answer (the module cannot send the request, or the request times out), the enable password of the device does not apply, and the enable attempt fails. This is also true with <tt class="literal">authentication fallback = permit</tt>. If the MAVIS user lookup gets an <tt class="literal">ERR</tt> answer and the user stays unknown, the enable attempt gets a TACACS+ error status. With <tt class="literal">authentication fallback = permit</tt>, the enable password of the device decides instead. These rules do not apply to an enable request without a user name, or with a user name that <tt class="literal">enable user acl</tt> permits (for example <tt class="literal">$enab15$</tt>).</p>
 <div class="note">
 <table class="note" width="100%" border="0">
 <tr>
@@ -2536,25 +2580,27 @@ user ... {
 <li>
 <p><tt class="literal">mavis backend =</tt> (<tt class="literal">yes</tt>|<tt class="literal">no</tt>)</p>
 <p>Setting this to <tt class="literal">yes</tt> will enables MAVIS host lookups. Defaults to <tt class="literal">no</tt>, and it's not inherited from parent hosts.</p>
+<p>If the realm of the device, or a parent realm, has a MAVIS module, only an <tt class="literal">ACK</tt> answer permits the connection. If a host lookup gets no answer (the module cannot send the request, or the request times out), the daemon refuses the connection. A TLS connection can have a second host lookup, with the client certificate. That lookup also needs an <tt class="literal">ACK</tt>: the answer to the first lookup does not apply.</p>
 </li>
 </ul>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2695" id="AEN2695">4.12.3. Authorization</a></h4>
+<h4 class="section"><a name="AEN2855" id="AEN2855">4.12.3. Authorization</a></h4>
 <p>The following authorization related directives are available at device object level:</p>
 <ul>
 <li>
 <p><tt class="literal">permit if-authenticated =</tt> ( <tt class="literal">yes</tt> | <tt class="literal">no</tt> )</p>
 <p><tt class="literal">permit if-authenticated profile =</tt> <span class="emphasis"><i class="emphasis">profile</i></span></p>
 <p>You can allow authorization for users unknown to the daemon to succeed (e.g. when logging in locally while the daemon is down or while initially configuring TACACS+ support and messing up). You can also assign a profile to these users. This also enables the feature.</p>
+<p>If the MAVIS user lookup gets no answer (the module cannot send the request, or the request times out) and the user stays unknown, authorization fails. A user in the MAVIS cache needs no lookup.</p>
 <p>This configuration will be accepted at realm level, too.</p>
 </li>
 </ul>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2709" id="AEN2709">4.12.4. Banners and Messages</a></h4>
+<h4 class="section"><a name="AEN2870" id="AEN2870">4.12.4. Banners and Messages</a></h4>
 <p>The daemon allows for various banners to be displayed to the user:</p>
 <ul>
 <li>
@@ -2577,7 +2623,7 @@ user ... {
 </li>
 </ul>
 <p>The time when those texts get displayed largely depends on the actual login method:</p>
-<div class="informaltable"><a name="AEN2742" id="AEN2742"></a>
+<div class="informaltable"><a name="AEN2903" id="AEN2903"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col>
 <col>
@@ -2648,11 +2694,11 @@ user ... {
   }</pre></div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2808" id="AEN2808">4.12.5. Workarounds for Client Bugs</a></h4>
+<h4 class="section"><a name="AEN2969" id="AEN2969">4.12.5. Workarounds for Client Bugs</a></h4>
 <p>The directive</p>
 <p><tt class="literal">bug compatibility =</tt> <span class="emphasis"><i class="emphasis">value</i></span></p>
 <p>may improve compatibility with clients that violate the TACACS+ protocol. Currently, the following bit values (yes, you can use bitwise OR here) are recognized:</p>
-<div class="informaltable"><a name="AEN2815" id="AEN2815"></a>
+<div class="informaltable"><a name="AEN2976" id="AEN2976"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="5%" title="col1">
 <col width="5%" title="col2">
@@ -2729,12 +2775,12 @@ user ... {
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2879" id="AEN2879">4.12.6. Inheritance and Devices</a></h4>
+<h4 class="section"><a name="AEN3040" id="AEN3040">4.12.6. Inheritance and Devices</a></h4>
 <p>For address based device lookups, the daemon looks for the most specific device definition. Values that aren't defined (if any) will be lookup up in the device's parent, which may be either set implicitely by defining a device in the context of it's parent device, or expliitely, using the <tt class="literal">parent</tt> statement.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2883" id="AEN2883">4.12.7. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN3044" id="AEN3044">4.12.7. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/DeviceDecl.svg"></p>
 <div class="caption">
@@ -2756,7 +2802,7 @@ user ... {
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2906" id="AEN2906">4.12.8. Example</a></h4>
+<h4 class="section"><a name="AEN3067" id="AEN3067">4.12.8. Example</a></h4>
 <pre class="screen">device customer1 {
     address = 10.0.0.0/8
     key = "your key here"
@@ -2776,7 +2822,7 @@ device test123 {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2909" id="AEN2909">4.13. Time Ranges</a></h3>
+<h3 class="section"><a name="AEN3070" id="AEN3070">4.13. Time Ranges</a></h3>
 <p><tt class="literal">time</tt> objects may be used for time based profile assignments. Both <tt class="literal">cron</tt> and <tt class="literal">Taylor-UUCP</tt> syntax are supported; see you local <tt class="literal">crontab</tt><span class="emphasis"><i class="emphasis">(5)</i></span> and/or UUCP man pages for details. A <tt class="literal">cron</tt> range whose end is below its start wraps around: <tt class="literal">22-5</tt> in the hour field is 22:00 to 05:59, <tt class="literal">5-1</tt> and <tt class="literal">Fri-Mon</tt> in the day of week field are Friday to Monday. Syntax:</p>
 <p><tt class="literal">time =</tt><span class="emphasis"><i class="emphasis">time_name</i></span> <tt class="literal">{ "</tt><span class="emphasis"><i class="emphasis">entry</i></span><tt class="literal">"</tt> [ ... ] <tt class="literal">}</tt></p>
 <p>Example:</p>
@@ -2796,7 +2842,7 @@ time example {
 }</pre>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2930" id="AEN2930">4.13.1. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN3091" id="AEN3091">4.13.1. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/TimeDecl.svg"></p>
 <div class="caption">
@@ -2807,7 +2853,7 @@ time example {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN2939" id="AEN2939">4.14. Access Control Lists</a></h3>
+<h3 class="section"><a name="AEN3100" id="AEN3100">4.14. Access Control Lists</a></h3>
 <p>Access Control Lists (or, more exactly, Access Control Scripts) are the main component of ruleset evaluation.</p>
 <p>Scripts may currently be used for ACLs, in host and profile declaration scope and in rule sets. If a script in a hierarchy doesn't return a final verdict (these are <tt class="literal">permit</tt> and <tt class="literal">deny</tt>), other scripts in the hierarchy may be evaluated. Default evaluation order is</p>
 <pre class="screen">script-order host = bottom-up
@@ -2870,7 +2916,7 @@ profile A {
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN2985" id="AEN2985">4.14.1. Syntax</a></h4>
+<h4 class="section"><a name="AEN3146" id="AEN3146">4.14.1. Syntax</a></h4>
 <p>A script consists of a series of actions:</p>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/TacAction.svg"></p>
@@ -2977,7 +3023,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 </li>
 </ul>
 <p>Conditions:</p>
-<div class="informaltable"><a name="AEN3077" id="AEN3077"></a>
+<div class="informaltable"><a name="AEN3238" id="AEN3238"></a>
 <table border="1" class="CALSTABLE">
 <col width="28%" title="col1">
 <col width="10%" title="col2">
@@ -2999,10 +3045,10 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <td>Log variable substitutions will apply</td>
 </tr>
 <tr>
-<td><tt class="literal">aaa.protocol.allowed</tt></td>
-<td><tt class="literal">== !=</tt></td>
-<td>one (or more, comma-separated) of <tt class="literal">radius</tt> (covers all RADIUS transports), <tt class="literal">radius.udp</tt>, <tt class="literal">radius.tcp</tt>, <tt class="literal">radius.dtls</tt>, <tt class="literal">radius.tls</tt>, <tt class="literal">tacacs</tt> (covers all TACACS+ transports), <tt class="literal">tacacs.tcp</tt>, <tt class="literal">tacacs.tls</tt></td>
-<td>&nbsp;</td>
+<td><tt class="literal">aaa.protocol</tt></td>
+<td><tt class="literal">== != =~ !~</tt></td>
+<td>One of <tt class="literal">radius</tt> (covers all RADIUS transports), <tt class="literal">radius.udp</tt>, <tt class="literal">radius.tcp</tt>, <tt class="literal">radius.dtls</tt>, <tt class="literal">radius.tls</tt>, <tt class="literal">tacacs</tt> (covers all TACACS+ transports), <tt class="literal">tacacs.tcp</tt>, <tt class="literal">tacacs.tls</tt>, or REGEX</td>
+<td>A REGEX compares with the protocol name of the request, for example <tt class="literal">tacacs.tcp</tt>.</td>
 </tr>
 <tr>
 <td><tt class="literal">acl</tt></td>
@@ -3026,13 +3072,13 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <td><tt class="literal">authen-method</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
 <td>String or REGEX</td>
-<td>login, enable, ppp</td>
+<td>none, line, enable, local, tacacs+, ...</td>
 </tr>
 <tr>
 <td><tt class="literal">authen-service</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
 <td>String or REGEX</td>
-<td>none, line, enable, local, tacacs+</td>
+<td>login, enable, ppp, ...</td>
 </tr>
 <tr>
 <td><tt class="literal">authen-type</tt></td>
@@ -3043,22 +3089,20 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <tr>
 <td><tt class="literal">client</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>Net object name or IP address or string.</td>
-<td>Net incl. parents</td>
+<td>Net object name, IP address or prefix, text, or REGEX</td>
+<td>Net incl. parents. The net must come before the condition in the configuration. A value that is not a known net and not an address is text: the condition compares it with the client address text, as <tt class="literal">client.address</tt> does. A REGEX also compares with the client address text.</td>
 </tr>
 <tr>
 <td><tt class="literal">client.name</tt></td>
 <td><tt class="literal">== !=</tt></td>
 <td>Net object name</td>
-<td>Client remote address</td>
-<td>&nbsp;</td>
+<td>Net incl. parents. The net must come before the condition in the configuration. For a net that the parser does not know, it reports an error and continues: no client is in that net.</td>
 </tr>
 <tr>
 <td><tt class="literal">client.address</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>String or REGEX</td>
-<td>TACACS+ client remote address or RADIUS Calling-Station-Id, if available</td>
-<td>&nbsp;</td>
+<td>IP address or prefix, text, or REGEX</td>
+<td>TACACS+ client remote address or RADIUS Calling-Station-Id, if available. A value that is not an address is text: the condition compares it with the client address text.</td>
 </tr>
 <tr>
 <td><tt class="literal">client.dnsname</tt></td>
@@ -3074,14 +3118,14 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 </tr>
 <tr>
 <td><tt class="literal">conn.protocol</tt></td>
-<td><tt class="literal">== !=</tt></td>
-<td>Protocol</td>
+<td><tt class="literal">== != =~ !~</tt></td>
+<td>Protocol or REGEX</td>
 <td><tt class="literal">tcp</tt>, <tt class="literal">udp</tt></td>
 </tr>
 <tr>
 <td><tt class="literal">conn.transport</tt></td>
-<td><tt class="literal">== !=</tt></td>
-<td>Transport</td>
+<td><tt class="literal">== != =~ !~</tt></td>
+<td>Transport or REGEX</td>
 <td><tt class="literal">tls</tt>, <tt class="literal">dtls</tt>, <tt class="literal">tcp</tt>, <tt class="literal">udp</tt></td>
 </tr>
 <tr>
@@ -3092,9 +3136,9 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 </tr>
 <tr>
 <td><tt class="literal">device</tt></td>
-<td><tt class="literal">== !=</tt></td>
-<td>Device (host) object name, net object name or device address</td>
-<td>incl. parents</td>
+<td><tt class="literal">== != =~ !~</tt></td>
+<td>Device (host) object name, net object name, device address, or REGEX</td>
+<td>incl. parents. A REGEX compares with the device address text, as <tt class="literal">device.address</tt> does. For the device name, use <tt class="literal">device.name</tt>.</td>
 </tr>
 <tr>
 <td><tt class="literal">device.name</tt></td>
@@ -3141,7 +3185,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <tr>
 <td><tt class="literal">member</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>String or REGEX</td>
+<td>Group object name or REGEX</td>
 <td>group membership</td>
 </tr>
 <tr>
@@ -3159,19 +3203,19 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <tr>
 <td><tt class="literal">nac-name</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>[deprecated, use <tt class="literal">client.name</tt>] String or REGEX</td>
+<td>[deprecated, use <tt class="literal">client.dnsname</tt>] String or REGEX</td>
 <td>client DNS PTR</td>
 </tr>
 <tr>
 <td><tt class="literal">nas</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
 <td>[deprecated, use <tt class="literal">device</tt>] String or REGEX</td>
-<td>device or net object name (incl. parents), matches NAC remote address (rem_addr)</td>
+<td>device or net object name (incl. parents), or device address</td>
 </tr>
 <tr>
 <td><tt class="literal">nas-name</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>[deprecated, use <tt class="literal">device.name</tt>] String or REGEX</td>
+<td>[deprecated, use <tt class="literal">device.dnsname</tt>] String or REGEX</td>
 <td>NAS/NAD DNS PTR</td>
 </tr>
 <tr>
@@ -3187,7 +3231,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <td>session port (vty02, console, ...)</td>
 </tr>
 <tr>
-<td><tt class="literal">priv-lvlp</tt></td>
+<td><tt class="literal">priv-lvl</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
 <td>String or REGEX</td>
 <td>session privilege level (0 ... 15) reported by the device</td>
@@ -3201,14 +3245,14 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <tr>
 <td><tt class="literal">radius[</tt> <span class="emphasis"><i class="emphasis">RADIUS attribute</i></span> <tt class="literal">]</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>RADIUS attribute value</td>
-<td>&nbsp;</td>
+<td>RADIUS attribute value or REGEX</td>
+<td>a numeric attribute (integer, time, enum) takes a number or a value name, and no REGEX; an octets or vsa attribute takes no condition</td>
 </tr>
 <tr>
 <td><tt class="literal">realm</tt></td>
-<td><tt class="literal">== !=</tt></td>
-<td>Realm object name</td>
-<td>&nbsp;</td>
+<td><tt class="literal">== != =~ !~</tt></td>
+<td>Realm object name or REGEX</td>
+<td>incl. parents</td>
 </tr>
 <tr>
 <td><tt class="literal">server.address</tt></td>
@@ -3321,8 +3365,8 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 <tr>
 <td><tt class="literal">user.tag</tt></td>
 <td><tt class="literal">== != =~ !~</tt></td>
-<td>tagName</td>
-<td>&nbsp;</td>
+<td>tagName or REGEX</td>
+<td>A REGEX is true if it matches a tag of the user.</td>
 </tr>
 <tr>
 <td><tt class="literal">user.tag</tt></td>
@@ -3358,7 +3402,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</pre></td>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN3640" id="AEN3640">4.15. Rewriting User Names</a></h3>
+<h3 class="section"><a name="AEN3803" id="AEN3803">4.15. Rewriting User Names</a></h3>
 <p>A script may refer to a rewrite profile defined at realm level to rewrite user names. For example, the following will map both <tt class="literal">admin</tt> and <tt class="literal">root</tt> to <tt class="literal">jane.doe</tt>, and convert all other usernames to lower-case:</p>
 <pre class="screen">rewrite rewriteRule {
     rewrite /^admin$/ jane.doe
@@ -3385,7 +3429,7 @@ device ... {
     }</pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN3654" id="AEN3654">4.16. Users</a></h3>
+<h3 class="section"><a name="AEN3817" id="AEN3817">4.16. Users</a></h3>
 <p>The basic form of a user declarations is</p>
 <pre class="screen">user <span class="emphasis"><i class="emphasis">username</i></span> { <span class="emphasis"><i class="emphasis">... </i></span> }</pre>
 <p>The following declarations are valid in <span class="emphasis"><i class="emphasis">user</i></span> context:</p>
@@ -3503,7 +3547,7 @@ user marc {
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN3862" id="AEN3862">4.16.1. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN4025" id="AEN4025">4.16.1. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/UserDecl.svg"></p>
 <div class="caption">
@@ -3520,7 +3564,7 @@ user marc {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN3878" id="AEN3878">4.17. Groups</a></h3>
+<h3 class="section"><a name="AEN4041" id="AEN4041">4.17. Groups</a></h3>
 <p>A user can be a member of multiple groups. A user that is a member of a group that comes with a parent group is a member of the latter, too. Group are defined using</p>
 <pre class="screen">group <span class="emphasis"><i class="emphasis">groupname</i></span> { <span class="emphasis"><i class="emphasis"> ... </i></span> }</pre>
 <p>The following key-value pairs are valid for groups:</p>
@@ -3540,7 +3584,7 @@ user marc {
 </ul>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN3903" id="AEN3903">4.17.1. Railroad Diagrams</a></h4>
+<h4 class="section"><a name="AEN4066" id="AEN4066">4.17.1. Railroad Diagrams</a></h4>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/GroupDecl.svg"></p>
 <div class="caption">
@@ -3557,7 +3601,7 @@ user marc {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN3919" id="AEN3919">4.18. Profiles</a></h3>
+<h3 class="section"><a name="AEN4082" id="AEN4082">4.18. Profiles</a></h3>
 <p>Profiles are collections of services that can be assigned to users via the policy rule-set. Syntax is</p>
 <p><tt class="literal">profile</tt> <span class="emphasis"><i class="emphasis">profileName</i></span> <tt class="literal">{</tt> <span class="emphasis"><i class="emphasis">profileAttr</i></span> <tt class="literal">}</tt></p>
 <p>Also, an unnnamed profile may be configured in user context. This overrides rule evaluation and will be assigned unconditionally, e.g.:</p>
@@ -3665,7 +3709,7 @@ user marc {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN3996" id="AEN3996">4.19. Railroad Diagrams</a></h3>
+<h3 class="section"><a name="AEN4159" id="AEN4159">4.19. Railroad Diagrams</a></h3>
 <div class="mediaobject">
 <p><img alt="" src="railroad/tac_plus-ng/UserMessage.svg"></p>
 <div class="caption">
@@ -3771,7 +3815,7 @@ user marc {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4117" id="AEN4117">4.20. Configuring Non-local Users via MAVIS</a></h3>
+<h3 class="section"><a name="AEN4280" id="AEN4280">4.20. Configuring Non-local Users via MAVIS</a></h3>
 <p><span class="bold"><b class="emphasis">MAVIS</b></span> configuration is optional. You don't need it if you're content with user configuration in the main configuration file.</p>
 <p><span class="bold"><b class="emphasis">MAVIS</b></span> back-ends may dynamically create user entries, based, e.g., on LDAP information.</p>
 <p>For PAP and LOGIN,</p>
@@ -3785,7 +3829,7 @@ login backend = mavis</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4130" id="AEN4130">4.21. Configuring Local Users for MAVIS authentication</a></h3>
+<h3 class="section"><a name="AEN4293" id="AEN4293">4.21. Configuring Local Users for MAVIS authentication</a></h3>
 <p>Under certain circumstances you may wish to keep the user definitions in the plain text configuration file, but authenticate against some external system nevertheless, e.g. LDAP or RADIUS. To do so, just specify one of</p>
 <pre class="screen">    login = mavis
     pap = mavis
@@ -3794,7 +3838,7 @@ login backend = mavis</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4135" id="AEN4135">4.22. Configuring User Authentication</a></h3>
+<h3 class="section"><a name="AEN4298" id="AEN4298">4.22. Configuring User Authentication</a></h3>
 <p>User Authentication can be specified separately for PAP, CHAP, and normal logins. CHAP and global user authentication must be given in clear text.</p>
 <p>The following assigns the user mary five different passwords for inbound and outbound CHAP, inbound PAP, outbound PAP, and normal login respectively:</p>
 <pre class="screen">user mary {
@@ -3813,7 +3857,7 @@ login backend = mavis</pre>
 <pre class="screen">user mary { login = mavis }</pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4151" id="AEN4151">4.23. Configuring Expiry Dates</a></h3>
+<h3 class="section"><a name="AEN4314" id="AEN4314">4.23. Configuring Expiry Dates</a></h3>
 <p>An entry of the form:</p>
 <pre class="screen">user lol {
     valid until = <span class="emphasis"><i class="emphasis">YYYY</i></span>-<span class="emphasis"><i class="emphasis">MM</i></span>-<span class="emphasis"><i class="emphasis">DD</i></span>
@@ -3827,7 +3871,7 @@ login backend = mavis</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4168" id="AEN4168">4.24. Configuring Authentication on the NAS</a></h3>
+<h3 class="section"><a name="AEN4331" id="AEN4331">4.24. Configuring Authentication on the NAS</a></h3>
 <p>On the NAS, to configure login authentication, try</p>
 <pre class="screen">aaa new-model
 aaa authentication login default group tacacs+ local</pre>
@@ -3854,20 +3898,20 @@ aaa authentication login default group tacacs+ local</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4184" id="AEN4184">4.25. Configuring Authorization</a></h3>
+<h3 class="section"><a name="AEN4347" id="AEN4347">4.25. Configuring Authorization</a></h3>
 <p>Authorization must be configured on both the NAS and the daemon to operate correctly. By default, the NAS will allow everything until you configure it to make authorization requests to the daemon.</p>
 <p>On the daemon, the opposite is true: The daemon will, by default, deny authorization of anything that isn't explicitly permitted.</p>
 <p>Authorization allows the daemon to deny commands and services outright, or to modify commands and services on a per-user basis. Authorization on the daemon is divided into two separate parts: commands and services.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4189" id="AEN4189">4.26. Authorizing Commands</a></h3>
+<h3 class="section"><a name="AEN4352" id="AEN4352">4.26. Authorizing Commands</a></h3>
 <p>Exec commands are those commands which are typed at a NAS exec prompt. When authorization is requested by the NAS, the entire command is sent to the tac_plus daemon for authorization.</p>
 <p>Command authorization is configured by telling the ruleset to apply a profile to the user. See the Profile section for details.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4193" id="AEN4193">4.27. The Authorization Process</a></h3>
+<h3 class="section"><a name="AEN4356" id="AEN4356">4.27. The Authorization Process</a></h3>
 <p>Authorizing a single session can result in multiple requests being sent to the daemon. For example, in order to authorize a dialin PPP user for IP, the following authorization requests will be made from the NAS:</p>
 <ol type="1">
 <li>
@@ -3887,7 +3931,7 @@ aaa authentication login default group tacacs+ local</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4212" id="AEN4212">4.28. Authorization Relies on Authentication</a></h3>
+<h3 class="section"><a name="AEN4375" id="AEN4375">4.28. Authorization Relies on Authentication</a></h3>
 <p>Since we pretty much rely on having a username in authorization requests to decide which addresses etc. to hand out, it is important to know where the username for a PPP user comes from. There are generally 2 possible sources:</p>
 <ol type="1">
 <li>
@@ -3904,11 +3948,11 @@ int async 1
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4224" id="AEN4224">4.29. Configuring Service Authorization</a></h3>
+<h3 class="section"><a name="AEN4387" id="AEN4387">4.29. Configuring Service Authorization</a></h3>
 <p>A list of AV pairs is placed in the daemon's configuration file in order to authorize services. The daemon compares each NAS AV pair to its configured AV pairs and either allows or denies the service. If the service is allowed, the daemon may add, change or delete AV pairs before returning them to the NAS, thereby restricting what the user is permitted to do.</p>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN4227" id="AEN4227">4.29.1. The Authorization Algorithm</a></h4>
+<h4 class="section"><a name="AEN4390" id="AEN4390">4.29.1. The Authorization Algorithm</a></h4>
 <p>The complete algorithm by which the daemon processes its configured AV pairs against the list the NAS sends, is given below.</p>
 <p>Find the user (or group) entry for this service (and protocol), then for each AV pair sent from the NAS:</p>
 <ol type="1">
@@ -3964,14 +4008,14 @@ int async 1
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN4262" id="AEN4262">5. MAVIS Backends</a></h2>
+<h2 class="section"><a name="AEN4425" id="AEN4425">5. MAVIS Backends</a></h2>
 <p>The distribution comes with various <span class="emphasis"><i class="emphasis">MAVIS</i></span> modules, of which the <span class="emphasis"><i class="emphasis">external</i></span> module is probably the most interesting, as it interacts with simple Perl scripts to authenticate and authorize requests. You'll find sample scripts in the <tt class="literal">mavis/perl</tt> directory. Have a close look at them, as you may (or will) need to perform some trivial customizations to make them match your local environment.</p>
 <p>You should really have a look at the <span class="emphasis"><i class="emphasis">MAVIS</i></span> documentation. It gives examples for RADIUS and PAM authentication, too.</p>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4270" id="AEN4270">5.1. LDAP Backends</a></h3>
+<h3 class="section"><a name="AEN4433" id="AEN4433">5.1. LDAP Backends</a></h3>
 <p><tt class="literal">mavis_tacplus-ng_ldap.pl</tt> is an authentication/authorization back-end for the <span class="emphasis"><i class="emphasis">external</i></span> module. It interfaces to various kinds of LDAP servers, e.g. OpenLDAP, Fedora DS and Active Directory. The server type is detected automatically from the root DSE. If the server does not give the root DSE to <tt class="literal">LDAP_USER</tt>, the server type is generic and the back-end does not change passwords on it. A message goes to stderr. Except on Active Directory, the back-end changes passwords only with the password modify extended operation (RFC 3062). If the root DSE does not show it, a password change gets FAIL with <tt class="literal">Password change is unsupported.</tt> The back-end does not check CHAP, MS-CHAP or MFA requests. It gives them to the next MAVIS module and keeps the result of an earlier module. If no module checks them, the login fails. Its behaviour is controlled by a list of environmental variables:</p>
-<div class="informaltable"><a name="AEN4277" id="AEN4277"></a>
+<div class="informaltable"><a name="AEN4440" id="AEN4440"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="30%" title="col1">
 <col width="70%" title="col2">
@@ -4185,7 +4229,7 @@ int async 1
 <p><tt class="literal">mavis_ldap_authonly.pl</tt> only authenticates users. It reads <tt class="literal">LDAP_HOSTS</tt>, <tt class="literal">LDAP_BASE</tt>, <tt class="literal">LDAP_SCOPE</tt>, <tt class="literal">LDAP_FILTER</tt>, <tt class="literal">LDAP_USER</tt>, <tt class="literal">LDAP_PASSWD</tt>, <tt class="literal">FLAG_CACHE_CONNECTION</tt>, <tt class="literal">LDAP_SKIP_STARTTLS</tt> and <tt class="literal">TLS_OPTIONS</tt> as above, but its default <tt class="literal">LDAP_FILTER</tt> is <tt class="literal">"(uid=%s)"</tt>. It also checks the certificate of the server by default. This changes the behavior: older versions of <tt class="literal">mavis_ldap_authonly.pl</tt> did not check the certificate and had no <tt class="literal">TLS_OPTIONS</tt>. A site with a server certificate that the back-end cannot check must name its CA, e.g. <tt class="literal">setenv TLS_OPTIONS = "cafile =&gt; '/path/to/ca.pem'"</tt>, or keep the old behavior with <tt class="literal">setenv TLS_OPTIONS = "verify =&gt; 'none'"</tt>.</p>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN4617" id="AEN4617">5.1.1. Multi-threaded LDAP Backend</a></h4>
+<h4 class="section"><a name="AEN4780" id="AEN4780">5.1.1. Multi-threaded LDAP Backend</a></h4>
 <p><tt class="literal">ldapmavis-mt</tt> (<span class="emphasis"><i class="emphasis">mt</i></span> stands for <span class="emphasis"><i class="emphasis">multi-threaded</i></span>) basically evaluates the same envrionment variables as <tt class="literal">mavis_tacplus-ng_ldap.pl</tt>. It needs to be be invoked via the <tt class="literal">external-mt</tt> module and is suited for long-lasting authentication session, e.g. due to multi-factor authentication. It also gives CHAP, MS-CHAP and MFA requests to the next MAVIS module and keeps the result of an earlier module.</p>
 <p>The build of <tt class="literal">ldapmavis-mt</tt> needs the libraries of OpenLDAP 2.5 or later.</p>
 <p>For an Active Directory password change, <tt class="literal">ldapmavis-mt</tt> converts the old and the new password from UTF-8 to UTF-16LE (<tt class="literal">unicodePwd</tt>). If the new password is not valid UTF-8, the change fails with the message <tt class="literal">The password is not valid UTF-8.</tt>, and the password on the server does not change.</p>
@@ -4198,9 +4242,9 @@ int async 1
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN4665" id="AEN4665">5.1.2. Python LDAP Backend</a></h4>
+<h4 class="section"><a name="AEN4828" id="AEN4828">5.1.2. Python LDAP Backend</a></h4>
 <p><tt class="literal">mavis_tacplus_ldap.py</tt> is an LDAP back-end for the <span class="emphasis"><i class="emphasis">external</i></span> module. It uses the Python <tt class="literal">ldap3</tt> library. It does not check CHAP, MS-CHAP or MFA requests. It gives them to the next MAVIS module and keeps the result of an earlier module. If no module checks them, the login fails. These variables control TLS:</p>
-<div class="informaltable"><a name="AEN4671" id="AEN4671"></a>
+<div class="informaltable"><a name="AEN4834" id="AEN4834"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="30%" title="col1">
 <col width="70%" title="col2">
@@ -4246,7 +4290,7 @@ int async 1
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4762" id="AEN4762">5.2. PAM back-end</a></h3>
+<h3 class="section"><a name="AEN4925" id="AEN4925">5.2. PAM back-end</a></h3>
 <p>Example configuration for using <span class="emphasis"><i class="emphasis">Pluggable Authentication Modules</i></span>:</p>
 <pre class="screen">id = spawnd { listen = { port = 49 } }
 
@@ -4288,14 +4332,14 @@ id = tac_plus {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4779" id="AEN4779">5.3. System Password Backends</a></h3>
+<h3 class="section"><a name="AEN4942" id="AEN4942">5.3. System Password Backends</a></h3>
 <p><tt class="literal">mavis_tacplus_passwd.pl</tt> authenticates against your local password database. Alas, to use this functionality, the script may have to run as root, as it needs access to the encrypted passwords. Primary and auxiliary UNIX group memberships will be mapped to TACACS+ groups. It does not check CHAP, MS-CHAP or MFA requests. It gives them to the next MAVIS module and keeps the result of an earlier module. If no module checks them, the login fails. With <tt class="literal">AUTHORIZE_ONLY</tt>, it gives all requests except INFO for a known system user to the next MAVIS module and keeps the result of an earlier module. For a user that is not a system user, the result is NFD.</p>
 <p><tt class="literal">mavis_tacplus_opie.pl</tt> is based on <tt class="literal">mavis_tacplus_passwd.pl</tt>, but uses OPIE one-time passwords for authentication. It also gives CHAP, MS-CHAP and MFA requests to the next MAVIS module and keeps the result of an earlier module.</p>
 <p>For <tt class="literal">mavis_tacplus_passwd.pl</tt> and <tt class="literal">mavis_tacplus_opie.pl</tt>, no password matches a password field that is empty, shorter than 13 characters, or starts with <tt class="literal">!</tt> or <tt class="literal">*</tt>. <tt class="literal">mavis_tacplus_opie.pl</tt> then checks only the OPIE one-time password.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4793" id="AEN4793">5.4. Shadow Backend</a></h3>
+<h3 class="section"><a name="AEN4956" id="AEN4956">5.4. Shadow Backend</a></h3>
 <p><tt class="literal">mavis_tacplus_shadow.pl</tt> may be used to keep user passwords out of the <span class="bold"><b class="emphasis">tac_plus</b></span>configuration file, enabling users to change their passwords via the password change dialog. Passwords are stored in an auxiliary, <tt class="literal">/etc/shadow</tt>-like ASCII file, one user per line:</p>
 <pre class="screen"><span class="emphasis"><i class="emphasis">username</i></span>:<span class="emphasis"><i class="emphasis">encryptedPassword</i></span>:<span class="emphasis"><i class="emphasis">lastChange</i></span>:<span class="emphasis"><i class="emphasis">minAge</i></span>:<span class="emphasis"><i class="emphasis">maxAge</i></span>:<span class="emphasis"><i class="emphasis">reserved</i></span></pre>
 <p><tt class="literal">lastChange</tt> is the number of days since 1970-01-01 when the password was last changed, and <tt class="literal">minAge</tt> and <tt class="literal">maxAge</tt> determine whether the password may/may not/needs to be changed. Setting <tt class="literal">lastChange</tt> to <tt class="literal">0</tt> enforces a password change upon first login.</p>
@@ -4333,7 +4377,7 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
 ...</pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4818" id="AEN4818">5.5. RADIUS Backends</a></h3>
+<h3 class="section"><a name="AEN4981" id="AEN4981">5.5. RADIUS Backends</a></h3>
 <p><tt class="literal">mavis_tacplus_radius.pl</tt> authenticates against a RADIUS server. No authorization is done, unless the <tt class="literal">RADIUS_GROUP_ATTR</tt> environment variable is set (see below). This module may, for example, be useful if you have static user account definitions in the configuration file, but authentication passwords should be verified by RADIUS. Use the <tt class="literal">login = mavis</tt> or <tt class="literal">password = mavis</tt> statement in the user profile for this to work.</p>
 <p>If the <tt class="literal">Authen::Radius</tt> Perl module is installed, the value of the RADIUS attribute specified by <tt class="literal">RADIUS_GROUP_ATTR</tt> will be used to create a <tt class="literal">TAC_MEMBER</tt> definition which uses the attribute value as group membership. E.g., an attribute value of <tt class="literal">Administrator</tt> would result in a</p>
 <pre class="screen">  member = Administrator</pre>
@@ -4341,7 +4385,7 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
 <p>Keep in mind that authorization will only work well if either</p>
 <ul>
 <li>
-<p>the <tt class="literal">tacinfo_cache</tt> module is being used (it will cache authentication AV pairs locally, so subsequent authorizations should work fine unless you're switching to a tac_plus server running elsewhere). Set <tt class="literal">user cache timeout = none</tt> in the module: a RADIUS server cannot answer INFO requests, so the module must keep the AUTH answer for the full session. With the default time limit of 120 seconds, the module sends the INFO requests after this time to the RADIUS backend. Then the user data of the AUTH answer is not available, and the authorizations can fail.</p>
+<p>the <tt class="literal">tacinfo_cache</tt> module is being used (it will cache authentication AV pairs locally, so subsequent authorizations should work fine unless you're switching to a tac_plus server running elsewhere). Set <tt class="literal">user cache timeout = none</tt> in the module: a RADIUS server cannot answer INFO requests, so the module must keep the AUTH answer for the full session. With the default time limit of 120 seconds, the module sends the INFO requests after this time to the RADIUS backend. Then the user data of the AUTH answer is not available, and the authorizations can fail. With <tt class="literal">mavis_tacplus_radius.pl</tt>, also set <tt class="literal">mavis cache timeout = 0</tt> in the realm, as the sample does. With <tt class="literal">Authen::Radius</tt>, the script sends an IPv4 device address as <tt class="literal">NAS-IP-Address</tt>, thus a RADIUS server with a policy for each NAS can give an answer for each device. The realm cache keeps one answer for a user for all devices. With the realm cache, a device can get the answer of the last login of the user on another device. The default <tt class="literal">hash</tt> of <tt class="literal">tacinfo_cache</tt> includes the device address, thus the module keeps an answer for each device. It also includes the client address: see the section <span class="emphasis"><i class="emphasis">Realm Inheritance</i></span>.</p>
 </li>
 </ul>
 <p>or</p>
@@ -4353,14 +4397,19 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
 <p><tt class="literal">mavis cache timeout</tt> is set to a sufficiently high value that covers the user's (expected) maximum login time.</p>
 </li>
 </ul>
+<p>This second choice is correct only if the RADIUS server gives the same answer for the user on all devices that use the same realm and module chain. In a worker process, the realm cache keeps one answer for the user for all these devices. Each <tt class="literal">AUTH</tt> answer for the user that the daemon caches replaces this answer. Each worker process has its own cache. After a new connection, the requests can go to another worker process that has no cached answer for the user. Then the user is unknown for the authorizations.</p>
 <p>Alternatively to <tt class="literal">mavis_tacplus_radius.pl</tt> the <tt class="literal">pamradius</tt> program may called by the <tt class="literal">external</tt> module. Results should be roughly equivalent.</p>
 <p><tt class="literal">radmavis</tt> and <tt class="literal">radmavis-mt</tt> send AUTH and MFA requests to the RADIUS server. For an MFA request, the password in the Access-Request is <tt class="literal">push</tt>. The RADIUS server must then ask the user for the second factor and send an Access-Accept only after it. They refuse a password change with the message <tt class="literal">Password change is not supported.</tt> They do not check CHAP or MS-CHAP requests. They give them to the next MAVIS module and keep the result of an earlier module. If no module checks them, the login fails.</p>
 <p>Note for an upgrade: in earlier versions, <tt class="literal">tacinfo_cache</tt> kept a user answer with no time limit. A RADIUS set-up that uses the kept AUTH answer for later authorizations must now set <tt class="literal">user cache timeout = none</tt> in the module. Without this setting, the module logs the warning <tt class="literal">no INFO answer after the user cache timeout</tt>.</p>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN4859" id="AEN4859">5.5.1. Sample Configuration</a></h4>
+<h4 class="section"><a name="AEN5031" id="AEN5031">5.5.1. Sample Configuration</a></h4>
 <pre class="screen">## Use tacinfo_cache to cache authorization data to disk.
-## RADIUS cannot answer INFO requests, so keep the AUTH answer with no time limit:
+## RADIUS cannot answer INFO requests, so keep the AUTH answer with no time limit.
+## The answer of mavis_tacplus_radius.pl can depend on the device. The default
+## hash keeps an answer for each device, but the realm cache keeps one answer
+## for all devices, so switch the realm cache off:
+mavis cache timeout = 0
 mavis module = tacinfo_cache {
     directory = /tmp/tacinfo
     user cache timeout = none
@@ -4381,12 +4430,12 @@ mavis module = external {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4862" id="AEN4862">5.6. Experimental Backends</a></h3>
-<p><tt class="literal">mavis_tacplus_sms.pl</tt> is a sample (skeleton) script to send One-Time Passwords via a SMS back-end.</p>
+<h3 class="section"><a name="AEN5034" id="AEN5034">5.6. Experimental Backends</a></h3>
+<p><tt class="literal">mavis_tacplus_sms.pl</tt> is a sample (skeleton) script to send One-Time Passwords via a SMS back-end. A one-time password is good for one login only: after a correct code, the next challenge sends a new code. After 3 wrong codes, the script removes the code, and the next challenge sends a new code. The script keeps the codes in the directory that <tt class="literal">SMS_OTP_DIR</tt> names (default <tt class="literal">/tmp/sms-otp/</tt>). If the directory does not exist, the script makes it with mode 0700. If the directory is a symbolic link, or if the user of the back-end does not own it, or if its mode is not 0700 or 2700 (with the setgid bit), the script writes a message to its standard error, sends no code and accepts no code: the login fails. The directory must be on a local file system. Make sure that no other user can rename or remove the code directory: put it in a directory that only the user of the back-end can change, or in a directory with the sticky bit, such as <tt class="literal">/tmp</tt>. The script locks the directory, so one request at a time uses it. <tt class="literal">SENDMAIL</tt> names the command that sends the code, with its arguments (default <tt class="literal">/usr/sbin/sendmail</tt>). If the script cannot write all of the mail to the input of this command within 10 seconds, or the command does not end within 10 seconds, the script stops it with SIGKILL, and the challenge fails. Processes that the command started can continue. The user can get a code that the script does not accept. While the command runs, all other SMS requests wait. Thus, if the command does not end, a request can wait 10 seconds for each challenge before it. If the script stops while it makes the code directory, a directory can stay in the parent directory. Its name is the name of the code directory, a dot and 16 hexadecimal digits. You can remove it.</p>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4866" id="AEN4866">5.7. Error Handling</a></h3>
+<h3 class="section"><a name="AEN5043" id="AEN5043">5.7. Error Handling</a></h3>
 <p>If a back-end script fails due to an external problem (e.g. LDAP server unavailability), your router may or may not fall back to local authentication (if configured). Chances are that the fallback doesn't work. If you still want to be able to authenticate via TACACS+ in that case, you can do so with a non-MAVIS user which will only be valid in case of a back-end error:</p>
 <pre class="screen">    ...
     # set the time interval you want the user to be valid if the back-end fails:
@@ -4418,7 +4467,7 @@ mavis module = external {
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN4876" id="AEN4876">6. RADIUS</a></h2>
+<h2 class="section"><a name="AEN5053" id="AEN5053">6. RADIUS</a></h2>
 <p><span class="bold"><b class="emphasis">tac_plus-ng</b></span> comes with RADIUS support: PAP/CHAP/MSCHAPv1/MSCHAPv2 authentications, accounting, Downloadable ACLs and Call-Check (MAB/MAC Authentication Bypass) are supported. This should be sufficient for handling administrative access, and it obviously provides a common configuration for both <span class="emphasis"><i class="emphasis">TACACS+</i></span> and <span class="emphasis"><i class="emphasis">RADIUS</i></span></p>
 <p>If you don't care about <span class="emphasis"><i class="emphasis">RADIUS</i></span>: That functionality will not be available unless a <span class="emphasis"><i class="emphasis">RADIUS dictionary</i></span> (see below) is configured, and TLS/DTLS absolutely requires building with <span class="emphasis"><i class="emphasis">OpenSSL</i></span> support. A build without OpenSSL also computes and checks the Message-Authenticator.</p>
 <p>Also, you can selectively disable the protocols you want to be supported on a per-realm basis:</p>
@@ -4428,7 +4477,7 @@ mavis module = external {
 </pre>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4888" id="AEN4888">6.1. Accepting RADIUS Queries</a></h3>
+<h3 class="section"><a name="AEN5065" id="AEN5065">6.1. Accepting RADIUS Queries</a></h3>
 <p>By default, <span class="bold"><b class="emphasis">spawnd</b></span> will only care for TCP sessions. This is sufficient for <span class="emphasis"><i class="emphasis">RADIUS-over-TLS (RADSEC)</i></span>, but plain legacy RADIUS requires UDP. This can easily be enables in a <span class="bold"><b class="emphasis">spawnd</b></span> directive:</p>
 <pre class="screen">id = spawnd {
         background = no
@@ -4445,10 +4494,13 @@ mavis module = external {
         listen { port = 49 aaa.protocol = tacacs.tcp }
         listen { port = 1812 protocol = UDP aaa.protocol = radius.udp }
         listen { port = 1813 protocol = UDP aaa.protocol = radius.udp flag = accounting }
-}</pre></div>
+}</pre>
+<p>At the start, the daemon logs one warning for each TCP or SCTP listener whose configuration allows TACACS+ and RADIUS: no <tt class="literal">aaa.protocol</tt> of the listener and no <tt class="literal">aaa.protocol.allowed</tt> of its realm limits it. An example is <tt class="literal">listener [0.0.0.0]:49 accepts TACACS+ and RADIUS; set "aaa.protocol" to limit it</tt>. This is a check of the configuration only. A warning does not show that the listener takes both protocols. The check uses only the settings of the listener and of its realm. The settings of a device, for example a target realm, can still reject or allow a protocol. With <tt class="literal">net.ipv4.tcp_l3mdev_accept=1</tt>, a TCP listener whose socket is in no VRF takes the clients of each VRF. If the realm of the listener is the default realm (no <tt class="literal">realm</tt>, <tt class="literal">realm = default</tt>, or a realm name that does not exist) and a realm has the name of the VRF of the client, a connection gets that realm. The check knows no client, thus it uses the realm of the listener. For a listener that is not bound yet, the check uses the VRF of its <tt class="literal">vrf</tt> setting. The socket can get another device name later (an alternative name of the device, or the scope of a link-local IPv6 address), and then a connection can get another realm.</p>
+<p>The first worker after the start or after a reload (<tt class="literal">SIGHUP</tt>) does the check. Thus, if no warning is logged, the listeners are not always limited. In single process mode (<tt class="literal">single process = yes</tt>), the daemon does not do the check. With <tt class="literal">instances min = 0</tt>, the warning comes when the first connection starts the first worker. If the first worker stops before it does the check, or if <span class="bold"><b class="emphasis">spawnd</b></span> cannot send all listeners to it, the daemon does not do the missing checks until the next start or reload. In the second case, <span class="bold"><b class="emphasis">spawnd</b></span> logs the number of listeners that it did not send.</p>
+</div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4910" id="AEN4910">6.2. RADIUS DACLs</a></h3>
+<h3 class="section"><a name="AEN5101" id="AEN5101">6.2. RADIUS DACLs</a></h3>
 <p>CISCO downloadable ACLs (dACLs, DACLs) are supported for RADIUS. Downloadable ACL sample definition:</p>
 <pre class="screen">    dacl demoacl {
         # prefix = "ip:inacl" # This is the default.
@@ -4468,7 +4520,7 @@ mavis module = external {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4934" id="AEN4934">6.3. RADIUS Call-Check</a></h3>
+<h3 class="section"><a name="AEN5125" id="AEN5125">6.3. RADIUS Call-Check</a></h3>
 <p>There are two ways to configure endpoint MAC addresses, either explicit by creating a <tt class="literal">endpoint</tt> configuration (similar to a user) or implicit by adding the MAC addresses to a group object. Examples:</p>
 <pre class="screen">    endpoint 11:22:33:44:55:66 {
         profile {
@@ -4522,7 +4574,7 @@ mavis module = external {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4971" id="AEN4971">6.4. RADIUS Dictionary</a></h3>
+<h3 class="section"><a name="AEN5162" id="AEN5162">6.4. RADIUS Dictionary</a></h3>
 <p>There's no file format standard for RADIUS dictionaries, so <span class="bold"><b class="emphasis">tac_plus-ng</b></span> comes with its own, too. Here's an excerpt from <tt class="literal">tac_ls-ng/sample/radius-dict.cfg</tt> which demonstrates the syntax:</p>
 <pre class="screen">radius.dictionary {
         attribute User-Name             1       string
@@ -4594,7 +4646,7 @@ radius.dictionary cisco 9 {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN4986" id="AEN4986">6.5. RADIUS Rule Set</a></h3>
+<h3 class="section"><a name="AEN5177" id="AEN5177">6.5. RADIUS Rule Set</a></h3>
 <p><span class="emphasis"><i class="emphasis">RADIUS</i></span> attributes are accessible via <tt class="literal">radius[</tt><span class="emphasis"><i class="emphasis">AttributeName</i></span><tt class="literal">]</tt> and can be used both in conditions and <tt class="literal">set</tt> clauses:</p>
 <pre class="screen">    if (aaa.protocol == radius) {
         if (radius[Service-Type] ==  Administrative-User)  {
@@ -4611,13 +4663,13 @@ radius.dictionary cisco 9 {
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5004" id="AEN5004">6.6. RADIUS EAP-TLS</a></h3>
+<h3 class="section"><a name="AEN5195" id="AEN5195">6.6. RADIUS EAP-TLS</a></h3>
 <p><span class="bold"><b class="emphasis">tac_plus-ng</b></span> can terminate EAP-TLS for RADIUS clients: the NAS forwards EAP-Message attributes in Access-Requests, the daemon runs the TLS handshake with the EAP peer, maps the peer certificate to a known user, and returns EAP-Success or EAP-Failure together with 802.1X keying material. EAP-TLS, EAP-MD5 and EAP-TTLSv0 with inner PAP are supported; EAP-PEAP, EAP-TTLSv1, and other EAP-TTLS inner methods are not implemented, and EAP is never proxied or passed through to an external EAP server. This feature requires a build with OpenSSL support.</p>
 <p>A build configured with <tt class="literal">--with-ssl --without-crypto</tt> is accepted, but the MS-MPPE key attributes are compiled out: EAP-Success will not carry MS-MPPE-Recv-Key or MS-MPPE-Send-Key, so the NAS cannot derive 802.1X session keys. A warning is logged when an EAP realm is configured in such a build. That configuration is not recommended for EAP deployments.</p>
 <p>EAP is enabled per realm with an <tt class="literal">eap</tt> block; the block is accepted at top level (the default realm) and inside <tt class="literal">realm</tt> blocks. A realm without its own <tt class="literal">eap</tt> block inherits the EAP settings of its parent. A realm with its own <tt class="literal">eap</tt> block does not inherit <tt class="literal">eap-method = ttls</tt>, <tt class="literal">eap-inner-method</tt>, <tt class="literal">verify-client</tt>, or <tt class="literal">eap-identity-source</tt> from its parent; it uses the method defaults unless its block sets them. A lab-only parent block therefore cannot weaken a child realm that has its own EAP configuration. A child realm disables EAP inherited from its parent with <tt class="literal">eap = no</tt>.</p>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5020" id="AEN5020">6.6.1. EAP-TLS Conversation and RFC 5216 Alignment</a></h4>
+<h4 class="section"><a name="AEN5211" id="AEN5211">6.6.1. EAP-TLS Conversation and RFC 5216 Alignment</a></h4>
 <p>The EAP packet layer, fragmentation, identity handling, key derivation, and termination follow RFC 5216. In the base case the conversation is:</p>
 <pre class="screen">server: EAP-Request/Identity
 peer:   EAP-Response/Identity
@@ -4636,7 +4688,7 @@ server: EAP-Success</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5033" id="AEN5033">6.6.2. Deliberate Deviations from RFC 5216</a></h4>
+<h4 class="section"><a name="AEN5224" id="AEN5224">6.6.2. Deliberate Deviations from RFC 5216</a></h4>
 <p>The TLS profile deliberately deviates from RFC 5216 where the RFC is obsolete or conflicts with current security practice. This implementation therefore does not claim full RFC 5216 conformance:</p>
 <ul>
 <li>
@@ -4658,14 +4710,14 @@ server: EAP-Success</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5053" id="AEN5053">6.6.3. EAP Packet Validation</a></h4>
+<h4 class="section"><a name="AEN5244" id="AEN5244">6.6.3. EAP Packet Validation</a></h4>
 <p>The EAP header's Length field covers Code, Identifier, Length, Type, and Data. Octets outside the declared Length are data-link padding and are ignored on reception (RFC 5216 3.1 and 3.2). A packet with a declared length below 4, or above the number of bytes received in the concatenated EAP-Message attributes, is rejected. An EAP-TLS packet with the L bit set must carry the 4-octet TLS Message Length, so its declared length is at least 10; a packet that sets L without that field is rejected instead of being treated as an ACK.</p>
 <p>Reserved bits are zero on send and ignored on receive. The S bit MUST NOT appear in an EAP-Response; a response that sets it is rejected. An EAP-Request from a NAS is treated as RADIUS role reversal (RFC 3579 2.6.2) and answered with an Access-Reject carrying EAP-Response/Nak proposing EAP-TLS. Each EAP conversation has a list of the enabled methods in the order of <tt class="literal">eap-method</tt>. The server offers the first method of the list and removes it from the list. A Nak selects the first method in its list that is still in the server list. The server removes that method from the server list and offers it. A Nak that selects no method, or that contains type 0, fails the conversation. Thus a Nak that proposes only the method that the server offered fails, and a method is offered one time only. A Nak after the TLS handshake started, or while a fragmented ClientHello is being reassembled, fails the conversation (RFC 3748 2.1). EAP-MD5 needs the EAP-Response/Identity. When a Nak in the first Access-Request selects EAP-MD5, the server sends EAP-Request/Identity, and EAP-MD5 stays first in the server list. The EAP-Response/Identity then gets the MD5-Challenge, and the server removes EAP-MD5 from the list. A later Nak that selects EAP-MD5 before the EAP-Response/Identity fails the conversation.</p>
 <p>Retransmissions are handled by a small reply cache keyed by the EAP Identifier, so a retransmitted Access-Request or fragment ACK receives the same reply without advancing the state machine. EAP-Success and EAP-Failure carry the Identifier of the client EAP-Response that triggered them.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5059" id="AEN5059">6.6.4. Configuration</a></h4>
+<h4 class="section"><a name="AEN5250" id="AEN5250">6.6.4. Configuration</a></h4>
 <p>The <tt class="literal">eap</tt> block accepts the following directives:</p>
 <pre class="screen">    eap {
         eap-method = tls
@@ -4718,21 +4770,21 @@ server: EAP-Success</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5146" id="AEN5146">6.6.5. Certificates and Identity Mapping</a></h4>
+<h4 class="section"><a name="AEN5337" id="AEN5337">6.6.5. Certificates and Identity Mapping</a></h4>
 <p>With <tt class="literal">verify-client = yes</tt>, the server requires a peer certificate (<tt class="literal">SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT</tt>) and requires <tt class="literal">SSL_get_verify_result()</tt> to return <tt class="literal">X509_V_OK</tt>. The peer certificate must chain to <tt class="literal">ca-file</tt> and carry an extendedKeyUsage extension that permits clientAuth. OpenSSL's <tt class="literal">X509_PURPOSE_SSL_CLIENT</tt> accepts a certificate with no EKU extension, so the server checks the extension explicitly after the handshake: a missing EKU, or an EKU that does not include clientAuth, is rejected with EAP-Failure in an Access-Reject and never produces EAP-Success. Use a dedicated EAP server certificate and key rather than sharing the key with HTTPS or other services (RFC 5216 5.1).</p>
 <p>For EAP-TLS, certificate-derived identities are converted to lower case (ASCII bytes) before the user lookup. Define the corresponding user names in lower case; there is no exact-match-then-lowercase fallback, because two lookup paths would create ambiguity. Embedded NUL bytes, empty identities, and identities longer than 255 bytes are rejected. With <tt class="literal">eap-identity-source = cert-cn</tt>, the first CN in the subject RDNSequence is used; if the subject contains several CN attributes, a warning is logged and later CNs are ignored. With <tt class="literal">eap-identity-source = cert-san</tt>, only GEN_DNS subjectAltNames are considered: the first DNS SAN is used, and an email, UPN, or other non-DNS SAN does not count, so a certificate whose only SAN is an email address falls back to the CN. The CN is converted to UTF-8 before these checks, whatever its ASN.1 string type; only ASCII letters are lowercased. For EAP-TTLS, the identity comes from the inner PAP User-Name (<tt class="literal">eap-identity-source = inner-identity</tt>); certificate checks still apply when <tt class="literal">verify-client = yes</tt>.</p>
 <p><tt class="literal">verify-client = no</tt> is only allowed with <tt class="literal">eap-identity-source = eap-identity</tt> for EAP-TLS, and any other combination is a parse error. In that mode the identity comes from the unauthenticated EAP-Response/Identity, so it must never be used for access control in a deployment that verifies certificates. A warning is logged at startup and for every authentication in that mode; it exists for lab testing only. EAP-TTLS/PAP is different: <tt class="literal">verify-client = no</tt> is the normal mode because the inner PAP exchange authenticates the user; see the EAP-TTLS/PAP section.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5164" id="AEN5164">6.6.6. EAP-Message, State, and Message-Authenticator</a></h4>
+<h4 class="section"><a name="AEN5355" id="AEN5355">6.6.6. EAP-Message, State, and Message-Authenticator</a></h4>
 <p>EAP-Message is RADIUS attribute 79 and must be present in the RADIUS dictionary (the shipped <tt class="literal">radius-dict.cfg</tt> defines it). One RADIUS packet carries exactly one EAP packet, split across one or more consecutive EAP-Message attributes whose values are concatenated in order. Each attribute value is limited to 253 bytes. The NAS echoes the State attribute (24) from an Access-Challenge in its next Access-Request; State is limited to 16 bytes and is generated randomly by the server. Proxy-State attributes (33) in the Access-Request are copied unmodified to the EAP reply in their request order and ahead of the EAP-Message attributes (RFC 2865 5.33); if they cannot fit together with EAP-Message, the reply is downgraded to the best-effort EAP-Failure path instead of silently dropping them.</p>
 <p>Every Access-Request, Access-Challenge, Access-Accept, and Access-Reject that contains EAP-Message carries a Message-Authenticator (80) on UDP and RADIUS/TCP. Over RadSec, an absent Message-Authenticator in an Access-Request is accepted because RFC 6614 relaxes RFC 3579; replies always include a Message-Authenticator. Message-Authenticator validation uses the RADIUS shared secret, including the static RadSec key where applicable.</p>
 <p>RFC 3579 2.6.5 forbids Reply-Message in a packet that contains EAP-Message. Profile scripts can add attributes to the reply buffer, so the EAP reply path strips any Reply-Message already present from Access-Accept and Access-Reject. State belongs in Access-Challenge only, so Access-Accept and Access-Reject also omit State. If a profile fills the reply buffer so that EAP-Message plus Message-Authenticator no longer fit, the server falls back to a minimal Access-Reject containing EAP-Failure when that fits, and drops the reply otherwise.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5170" id="AEN5170">6.6.7. Authorization, MFA, and Accounting Behavior</a></h4>
+<h4 class="section"><a name="AEN5361" id="AEN5361">6.6.7. Authorization, MFA, and Accounting Behavior</a></h4>
 <p>For EAP-TLS, after the handshake completes the certificate identity is mapped to a user and the request runs through the same host ACL, ruleset, user expiry, and profile evaluation as the password-based RADIUS path. A successful Access-Accept carries User-Name (1) with the certificate identity in lower case, as RFC 2865 5.1 recommends; Access-Reject does not carry User-Name. Profile scripts can add RADIUS attributes to the Access-Accept, including Cisco-AVPair values. EAP-TLS authorization uses both local and backend (MAVIS) user lookup. Explicit <tt class="literal">login = deny</tt> and <tt class="literal">login = error</tt> credentials are rejected; unlike the password paths, the EAP path does not send a RADIUS Protocol-Error, it sends EAP-Failure in an Access-Reject. A user with no login credential configured remains usable, because the verified client certificate is the credential for EAP-TLS. A certificate identity with no matching user is rejected with EAP-Failure and logged as an unknown user.</p>
 <p>Three types of login failure before the authorization also write one <tt class="literal">radius.access</tt> entry: a TLS handshake that OpenSSL stops with an error, a client certificate that the EKU check rejects, and a login that has no usable identity from <tt class="literal">eap-identity-source</tt>. The hint is <tt class="literal">failed [TLS handshake]</tt>, <tt class="literal">failed [client certificate EKU]</tt> or <tt class="literal">failed [no usable client identity]</tt>. A retransmission, or the response of the peer to the TLS alert, does not write a second entry. In this entry, <tt class="literal">${user}</tt> is the User-Name of the Access-Request, because the login has no certificate identity yet. It is empty if the Access-Request has no User-Name. A <tt class="literal">rewrite user</tt> action in the filter of the log can change it. If the handshake failed because the client certificate did not verify, <tt class="literal">${tls.client.cert.verify}</tt> and <tt class="literal">${tls.client.cert.verify.code}</tt> show the reason, for example <tt class="literal">unable to get local issuer certificate</tt> and <tt class="literal">20</tt>.</p>
 <p>For a user or host that requires MFA, an EAP-TLS login makes the daemon send an MFA request to the MAVIS backend after the TLS handshake. The EAP peer gets no MFA challenge inside EAP-TLS. Only an <tt class="literal">OK</tt> answer accepts the login. Other answers, no answer, and a realm without a MAVIS module reject the login with EAP-Failure.</p>
@@ -4741,31 +4793,31 @@ server: EAP-Success</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5192" id="AEN5192">6.6.8. Fragmentation and Size Limits</a></h4>
+<h4 class="section"><a name="AEN5383" id="AEN5383">6.6.8. Fragmentation and Size Limits</a></h4>
 <p>RADIUS packets are limited to 4096 bytes, of which 20 bytes are the header, leaving at most 4076 bytes of attributes; the reply builder reserves 18 bytes for the Message-Authenticator. Server TLS output is split into EAP-TLS/EAP-TTLS fragments so that each EAP-Request is at most 1024 bytes, counting the EAP header, type, flags (and the EAP-TTLS version byte) and, on the first fragment, the TLS Message Length. EAPOL frames are not fragmented, so an EAP-Request must fit the link between the NAS and the peer (RFC 3579 2.4). A Framed-MTU attribute (RFC 2865 5.12) in any Access-Request of the conversation lowers this limit, including one in the initial Access-Request (EAP-Start, EAP-Response/Identity, or EAP-Response/Nak): the server keeps the lowest value seen, so a later value cannot raise it. Values of 1024 or more do not raise the 1024-byte default, and values below 64 are ignored. With NAS-Port-Type 19 (IEEE 802.11), four octets of 802.1X overhead are taken off the Framed-MTU before the 1024-byte limit is applied, so a Framed-MTU of 1024 allows EAP-Requests of 1020 bytes and a Framed-MTU of 300 allows 296. There is no configuration directive to change the limit. Each fragment is sent as an Access-Challenge with State. A RADIUS EAP-Message value is split into chunks of at most 253 bytes.</p>
 <p>Client-to-server reassembly is bounded by <tt class="literal">max-message</tt>. The first fragment may announce the total TLS message length with the L bit; the announced total must be at least 1 and at most <tt class="literal">max-message</tt>. L on a non-first fragment, a first fragment with M but no L, and a reassembled length that does not match the announced total are rejected.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5198" id="AEN5198">6.6.9. 802.1X Keying Attributes</a></h4>
+<h4 class="section"><a name="AEN5389" id="AEN5389">6.6.9. 802.1X Keying Attributes</a></h4>
 <p>After a successful handshake, an Access-Accept includes MS-MPPE-Recv-Key (vendor 311, type 17) and MS-MPPE-Send-Key (vendor 311, type 16), encrypted per RFC 2548 2.4.2 with the RADIUS shared secret and the current Request Authenticator. MS-MPPE-Encryption-Policy (311:7) defaults to 1 (Encryption-Allowed) and MS-MPPE-Encryption-Types (311:8) defaults to 6, matching the existing MSCHAP defaults. Keys are emitted only when a RADIUS secret is available; for RadSec that is the static "radsec" key. MSK and EMSK values are never logged and are zeroed before the EAP session is freed.</p>
 <p>Access-Accept retransmissions re-encrypt the retained MSK halves with the new Request Authenticator instead of replaying cached ciphertext.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5202" id="AEN5202">6.6.10. UDP, TCP, and TLS Transport Caveats</a></h4>
+<h4 class="section"><a name="AEN5393" id="AEN5393">6.6.10. UDP, TCP, and TLS Transport Caveats</a></h4>
 <p>RADIUS/TCP and RADIUS/TLS have natural connection affinity, so EAP state stays in the worker handling the connection. For RADIUS/UDP, spawnd receives the datagram, creates a connected DGRAM socket bound to the listener address/port and connected to the NAS source address/port, and passes that socket to a worker. The kernel delivers the flow to that connected socket, so all packets of an EAP conversation stay on the worker that owns the flow while the connected socket exists and the NAS keeps its source address and port. A four-worker UDP EAP regression test covers this. spawnd <tt class="literal">single process = yes</tt> is not required for UDP EAP and remains a test-only mode; <tt class="literal">sticky cache period</tt> is not required for the normal spawnd UDP path. EAP state is still per worker. A context that carries an EAP session is held open for <tt class="literal">eap timeout</tt> after the last packet that advanced a conversation on it, and after a completed handshake for at least the 30-second completion grace, even when the UDP idle timeout (<tt class="literal">stateless timeout</tt>, 30 seconds by default) would otherwise close it and even when <tt class="literal">single-connection may-close = yes</tt> would close it after a reply. TCP and TLS contexts get the same hold against <tt class="literal">may-close = yes</tt>, where it keeps the connection open for the conversation. The TCP idle timeout (<tt class="literal">connection timeout</tt>, 600 seconds by default) does not honor the hold; keep it longer than <tt class="literal">eap timeout</tt>. A worker that is asked to retire therefore stays alive and reachable through its connected socket while it holds an unexpired EAP session, and the NAS can continue the conversation. A plain RADIUS/UDP context of a retiring worker does not extend its hold, and it drops a request that does not continue an EAP conversation (a new conversation or a non-EAP request). The NAS sends that request again. After the hold, the old worker ends the context at its next cleanup check, or after the last reply of the context. Then the request goes to a new worker. The hold is an upper bound: it is set from the latest state transition and is never lowered when a session ends early, because another session may share the context. With <tt class="literal">may-close = yes</tt> a context therefore closes up to about <tt class="literal">eap timeout</tt> plus one 60-second periodics tick after the last advance, instead of immediately. The hold does not create cross-worker state. A crash or a forced kill still loses the state and the NAS must restart the EAP conversation. So must a NAS that changes its source address or port, because that is a new flow that spawnd may give to another worker, and so must a conversation whose context is evicted by the <tt class="literal">last-recently-used limit</tt>. An unknown or expired State is logged with a hint that EAP state is worker-local and that the owning worker may have retired or the UDP context may have expired. There is no cross-worker EAP state.</p>
 <p>EAP sessions are not <tt class="literal">tac_session</tt> objects and are not counted in <tt class="literal">users_cur</tt> themselves; the configured <tt class="literal">max-sessions</tt> limit applies per realm and per worker. The context that carries them is counted like any open context, so the per-context hold, not a session count, keeps a retiring worker alive: while the hold has not passed, the context counts in <tt class="literal">users_cur</tt> and its connected socket keeps receiving the flow. A session's expiry is set by its last state transition: <tt class="literal">eap timeout</tt> after the last activity, or the 30-second completion grace once the handshake has completed. Each EAP session is bound to the RADIUS client that started it: the name of the matching host, the client address, and the transport (RADIUS/UDP, RADIUS/TCP, RADIUS/TLS or RADIUS/DTLS). A request with the State of a session that is bound to another client gets EAP-Failure, leaves that session unchanged, and is logged like an unknown State. No broker or shared EAP state is needed for spawnd-managed UDP EAP. EAP over DTLS uses the same per-source connected-socket affinity; if the worker handling the flow is lost, the DTLS/EAP conversation must restart. A SIGHUP causes spawnd to restart the daemon process; realms are re-read at startup. The restarted daemon has no EAP state, so once the old worker exits the NAS must restart EAP.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5222" id="AEN5222">6.6.11. Unsupported Features</a></h4>
+<h4 class="section"><a name="AEN5413" id="AEN5413">6.6.11. Unsupported Features</a></h4>
 <p>EAP-PEAP, EAP-TTLSv1, and EAP-TTLS inner methods other than PAP are not implemented, nor is RADIUS proxy or pass-through of EAP to an external server. EAP is not supported over RADIUS/1.1: a client that negotiates <tt class="literal">radius/1.1</tt> gets EAP-Failure for every EAP request, so EAP clients must use RADIUS/1.0 over RadSec. EAP-TLS 1.3 and RFC 9190 key derivation are a follow-up. EAP privacy and fast reconnect are out of scope, as are CRL and OCSP certificate revocation checks. TACACS+ has no standard EAP extension (RFC 8907 does not define one), so EAP is RADIUS-only.</p>
 </div>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5226" id="AEN5226">6.7. RADIUS EAP-TTLS/PAP</a></h3>
+<h3 class="section"><a name="AEN5417" id="AEN5417">6.7. RADIUS EAP-TTLS/PAP</a></h3>
 <p><span class="bold"><b class="emphasis">tac_plus-ng</b></span> can terminate EAP-TTLSv0 (RFC 5281) with inner PAP for RADIUS clients. The NAS forwards EAP-Message attributes in Access-Requests, the daemon runs the TLS handshake with the EAP peer, reads the tunneled User-Name and User-Password AVPs, authenticates the inner identity through the local password path, and returns EAP-Success or EAP-Failure with 802.1X keying material. EAP is never proxied to an external EAP server. This feature requires a build with OpenSSL support.</p>
 <p>EAP-TTLS is enabled per realm with the same <tt class="literal">eap</tt> block as EAP-TLS. The required combination is <tt class="literal">eap-method = ttls</tt>, <tt class="literal">eap-inner-method = pap</tt>, and <tt class="literal">eap-identity-source = inner-identity</tt>; PAP is the only inner method in this phase. <tt class="literal">cert-file</tt> and <tt class="literal">key-file</tt> are always required. <tt class="literal">ca-file</tt> is required only with <tt class="literal">verify-client = yes</tt>; the default for TTLS/PAP is <tt class="literal">verify-client = no</tt>, because the inner PAP exchange is the user credential and no client certificate is checked.</p>
 <pre class="screen">NAS:    EAP-Request/Identity
@@ -4781,37 +4833,37 @@ peer:   EAP-Response/EAP-TTLS carrying User-Name/User-Password AVPs
 NAS:    EAP-Success or EAP-Failure</pre>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5241" id="AEN5241">6.7.1. EAP-TTLSv0 Packet Format</a></h4>
+<h4 class="section"><a name="AEN5432" id="AEN5432">6.7.1. EAP-TTLSv0 Packet Format</a></h4>
 <p>EAP-TTLS uses EAP type 21. After the four-octet EAP header the packet carries a Flags octet, a Version octet, an optional four-octet TLS Message Length, and then TLS data. The L bit (0x80) marks the first fragment of a fragmented TLS message and carries the TLS Message Length before the TLS data; the announced length must be at least 1 and at most <tt class="literal">max-message</tt>. The M bit (0x40) is set on all but the last fragment; the peer acknowledges each M fragment with an empty EAP-Response/EAP-TTLS and the server sends the next fragment only after that ACK. The S bit (0x20) appears only in the EAP-Request/EAP-TTLS Start packet; an EAP-Response with S set is rejected. Reserved flag bits are zero on send and ignored on receive.</p>
 <p>The Version octet must be 0 (TTLSv0). The server offers Version 0 in the Start request; a client response with any other version is answered with EAP-Failure. There is no TTLSv1 negotiation in this phase. The EAP Identifier is incremented for every server request and echoed by the peer; a retransmitted Access-Request or fragment ACK keeps its Identifier and receives the cached reply without advancing the state machine.</p>
 <p>The final empty EAP-Response/EAP-TTLS that acknowledges the server's last TLS flight moves the conversation into phase 2. The server then sends an empty EAP-Request/EAP-TTLS (no AVPs, Version 0) and waits for the client's tunneled AVPs. An empty phase-2 response without M set fails the conversation; a phase-2 fragment with M set is acknowledged before its AVPs are parsed.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5247" id="AEN5247">6.7.2. AVP Format and Bounds</a></h4>
+<h4 class="section"><a name="AEN5438" id="AEN5438">6.7.2. AVP Format and Bounds</a></h4>
 <p>An AVP inside the TLS tunnel is a four-octet Code, a one-octet Flags field, a three-octet Length, an optional four-octet Vendor-ID when the V bit (0x80) is set, the data, and zero padding to a four-octet boundary. The Length includes the eight-octet header (twelve with a Vendor-ID) but excludes the padding. The M bit (0x40) marks an AVP that the receiver must understand; reserved flag bits are ignored. User-Name is code 1 and User-Password is code 2.</p>
 <p>The parser rejects a truncated AVP or Vendor-ID header, a Length below the header size, a Length beyond the received buffer or over <tt class="literal">max-message</tt>, impossible padding, and RADIUS attribute 26 (Vendor-Specific) used as an AVP code. An unknown AVP with M set fails the negotiation with EAP-Failure; an unknown AVP with M clear is ignored. The decrypted AVP stream is byte-oriented: it may be split across TLS records and EAP-TTLS packets, so a trailing incomplete AVP waits for more data. If the conversation is abandoned instead of completed, the server fails closed.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5252" id="AEN5252">6.7.3. Inner PAP Authentication</a></h4>
+<h4 class="section"><a name="AEN5443" id="AEN5443">6.7.3. Inner PAP Authentication</a></h4>
 <p>PAP requires both a User-Name and a User-Password AVP; the first AVP of each code is used and their order is irrelevant. The User-Name must be non-empty, at most 255 octets, and free of embedded NUL bytes. The User-Password is cleartext inside the TLS tunnel; RFC 2865 5.2 permits NUL padding to a multiple of 16 octets, so trailing NULs are stripped before verification. After stripping, the password must be non-empty, at most 128 octets, and free of embedded NUL bytes. Empty names or passwords, embedded NULs, and overlong values fail with EAP-Failure. Password bytes are never logged, and the password and AVP buffers are cleansed after use.</p>
 <p>The inner credentials are verified through the existing local PAP path: host ACL, ruleset, user lookup, password check, and profile evaluation. A wrong password, unknown user, profile deny, explicit <tt class="literal">login = deny</tt> or <tt class="literal">login = error</tt>, MFA-required user, and MAVIS-only login credential all end in EAP-Failure. A successful profile may add RADIUS attributes to the Access-Accept, which also carries the MS-MPPE keying attributes. EAP-Failure replies carry no profile attributes and no keys.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5258" id="AEN5258">6.7.4. Identity and verify-client Semantics</a></h4>
+<h4 class="section"><a name="AEN5449" id="AEN5449">6.7.4. Identity and verify-client Semantics</a></h4>
 <p>The outer EAP-Response/Identity is unauthenticated and typically contains an anonymous value such as <tt class="literal">anonymous</tt> or <tt class="literal">anonymous@realm</tt>. It is ignored for authorization. The inner User-Name AVP is authoritative: it becomes the session user name and selects the configured user. An outer identity that names a valid user must not mask an unknown or denied inner identity.</p>
 <p>With the default <tt class="literal">verify-client = no</tt>, the server does not request or verify a client certificate, and <tt class="literal">ca-file</tt> is not needed. With <tt class="literal">verify-client = yes</tt>, <tt class="literal">ca-file</tt> is required and the peer must present a certificate that chains to it; the certificate protects the tunnel but does not replace inner PAP. The inner User-Name still selects the authorized user, and certificate-derived identities are not used for TTLS authorization.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5268" id="AEN5268">6.7.5. Keying Material and MS-MPPE</a></h4>
+<h4 class="section"><a name="AEN5459" id="AEN5459">6.7.5. Keying Material and MS-MPPE</a></h4>
 <p>After the TLS handshake completes, 128 octets of keying material are exported with <tt class="literal">SSL_export_keying_material()</tt> using the RFC 5281 label <tt class="literal">ttls keying material</tt> (20 octets) and an empty context. The MSK is bytes 0 through 63 and the EMSK is bytes 64 through 127. MS-MPPE-Recv-Key is MSK[0..31] and MS-MPPE-Send-Key is MSK[32..63]; both are 32-octet values encrypted per RFC 2548 2.4.2 with the RADIUS shared secret and the current Request Authenticator. MS-MPPE-Encryption-Policy defaults to 1 and MS-MPPE-Encryption-Types to 6. An Access-Accept retransmission re-encrypts the retained MSK halves with the new Request Authenticator instead of replaying cached ciphertext. MSK and EMSK values are never logged and are zeroed before the session is freed. Without a RADIUS secret no keys are requested; a successful authentication that cannot add the keys fails closed.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5273" id="AEN5273">6.7.6. Deliberate Deviations from RFC 5281</a></h4>
+<h4 class="section"><a name="AEN5464" id="AEN5464">6.7.6. Deliberate Deviations from RFC 5281</a></h4>
 <p>This implementation does not claim full RFC 5281 conformance. The deliberate deviations are:</p>
 <ul>
 <li>
@@ -4836,26 +4888,26 @@ NAS:    EAP-Success or EAP-Failure</pre>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5290" id="AEN5290">6.7.7. TTLSv0 Cryptographic Binding and MITM Risk</a></h4>
+<h4 class="section"><a name="AEN5481" id="AEN5481">6.7.7. TTLSv0 Cryptographic Binding and MITM Risk</a></h4>
 <p>TTLSv0 has no cryptographic binding between the TLS tunnel and the outer EAP conversation (RFC 5281 5.2 and 5.3; TTLSv1 adds channel binding). A man-in-the-middle can exploit this "TLS tunneling" weakness: a rogue authenticator terminates the victim's outer EAP-TTLS with its own certificate, opens a second EAP-TTLS tunnel to the real server, and relays the inner PAP exchange. Because TTLSv0 does not bind the tunnel keys to the outer conversation, the real server cannot detect the relay, and the attacker can observe or relay the cleartext PAP credentials. The peer's validation of the rogue certificate limits the attack only when the rogue cannot present a certificate the peer trusts; it does not add the missing binding.</p>
 <p>Deploy TTLSv0 only where the layer-2 path to the authenticator is trusted, or terminate EAP on infrastructure you control. <tt class="literal">verify-client = yes</tt> authenticates the peer but does not fix the missing outer binding. EAP-TLS or TTLSv1 should be preferred where the threat model includes a hostile or compromised authenticator. The TLS 1.2 pin prevents a downgrade to TLS 1.0 or 1.1 but does not provide cryptographic binding.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5295" id="AEN5295">6.7.8. MFA, MAVIS, and Authorization Limitations</a></h4>
+<h4 class="section"><a name="AEN5486" id="AEN5486">6.7.8. MFA, MAVIS, and Authorization Limitations</a></h4>
 <p>MFA cannot be challenged inside EAP-TTLS in this phase. If the selected host or user requires MFA, EAP authentication is rejected with EAP-Failure rather than silently bypassing the second factor; there is no option to disable this check. Inner PAP uses local user lookup only: MAVIS authentication and MAVIS prefetch are not run, and a user whose login credential is MAVIS (<tt class="literal">password login = mavis</tt>) is rejected because MAVIS cannot be challenged inside the tunnel. Explicit <tt class="literal">login = deny</tt> and <tt class="literal">login = error</tt> credentials are also rejected with EAP-Failure.</p>
 <p>As with EAP-TLS, the EAP-TTLS path bypasses the RADIUS DACL check and the DNS reverse-mapping logic used by the password-based path. Downloadable ACLs, CoA, and scripts that depend on <tt class="literal">nac_dns_name</tt> therefore see different behavior for EAP-TTLS requests.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN5303" id="AEN5303">6.7.9. UDP Worker Affinity and Broker</a></h4>
+<h4 class="section"><a name="AEN5494" id="AEN5494">6.7.9. UDP Worker Affinity and Broker</a></h4>
 <p>EAP-TTLS state is local to the worker handling the flow. For RADIUS/UDP, spawnd receives the datagram, creates a connected DGRAM socket bound to the listener address/port and connected to the NAS source address/port, and passes that socket to a worker. The kernel delivers the flow to that connected socket, so all packets of an EAP-TTLS conversation stay on the worker that owns the flow. Multi-worker UDP EAP-TTLS therefore works without <tt class="literal">single process = yes</tt>, <tt class="literal">sticky cache period</tt>, or a broker. <tt class="literal">single process = yes</tt> remains a test-only mode. RADIUS/TCP and RADIUS/TLS have natural connection affinity; EAP over DTLS uses the same per-source connected-socket affinity. EAP state is per worker: if the worker handling the flow dies or is retired, the state is lost and the NAS must restart the EAP conversation. There is no cross-worker EAP state and no <tt class="literal">broker-socket</tt> keyword in this phase. A SIGHUP restarts the daemon process, so in-flight EAP-TTLS state is lost.</p>
 <p>The configured <tt class="literal">max-sessions</tt> limit applies per realm and per worker. EAP sessions are not <tt class="literal">tac_session</tt> objects and are not counted in <tt class="literal">users_cur</tt>.</p>
 </div>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5314" id="AEN5314">6.8. RADIUS Logging</a></h3>
+<h3 class="section"><a name="AEN5505" id="AEN5505">6.8. RADIUS Logging</a></h3>
 <p><span class="emphasis"><i class="emphasis">TACACS+</i></span> and <span class="emphasis"><i class="emphasis">RADIUS</i></span> share the <tt class="literal">connection log</tt>. Dedicated <span class="emphasis"><i class="emphasis">RADIUS</i></span> logs for authentication and acounting can be enabled:</p>
 <pre class="screen">        log accesslog { destination = /tmp/tac/access.log }     # TACACS+
         log authorlog { destination = /tmp/tac/author.log }     # TACACS+
@@ -4873,16 +4925,16 @@ NAS:    EAP-Success or EAP-Failure</pre>
 </pre></div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5322" id="AEN5322">6.9. RADIUS Example Configurations</a></h3>
+<h3 class="section"><a name="AEN5513" id="AEN5513">6.9. RADIUS Example Configurations</a></h3>
 <p>Sample configurations are available in the <tt class="literal">tac_plus-ng/samples/</tt> directory.</p>
 </div>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5326" id="AEN5326">7. Debugging</a></h2>
+<h2 class="section"><a name="AEN5517" id="AEN5517">7. Debugging</a></h2>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5329" id="AEN5329">7.1. Debugging Configuration Files</a></h3>
+<h3 class="section"><a name="AEN5520" id="AEN5520">7.1. Debugging Configuration Files</a></h3>
 <p>When creating configuration files, it is convenient to check their syntax using the <tt class="literal">-P</tt> flag to <tt class="literal">tac_plus</tt>; e.g:</p>
 <pre class="screen">tac_plus -P <span class="emphasis"><i class="emphasis">config-file</i></span> </pre>
 <p>will syntax check the configuration file, load the TLS files of each realm, and print any error messages on the terminal.</p>
@@ -4891,7 +4943,7 @@ NAS:    EAP-Success or EAP-Failure</pre>
 </div>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5348" id="AEN5348">7.2. Trace Options</a></h3>
+<h3 class="section"><a name="AEN5539" id="AEN5539">7.2. Trace Options</a></h3>
 <p>Trace (or debugging) options may be specified in <span class="emphasis"><i class="emphasis">global</i></span>, <span class="emphasis"><i class="emphasis">device</i></span>, <span class="emphasis"><i class="emphasis">user</i></span> and <span class="emphasis"><i class="emphasis">group</i></span> context. The current debugging level is a combination (read: <tt class="literal">OR</tt>) of all those. Generic syntax is:</p>
 <pre class="screen">debug = <span class="emphasis"><i class="emphasis">option ...</i></span></pre>
 <p>For example, getting command authorization to work in a predictable way can be tricky - the exact attributes the NAS sends to the daemon may depend on the IOS version, and may in general not match your expectations. If your regular expressions don't work, add</p>
@@ -4902,7 +4954,7 @@ NAS:    EAP-Success or EAP-Failure</pre>
 <p>Trace options may be removed by prefixing them with<tt class="literal">-</tt>. Example:</p>
 <pre class="screen">debug = ALL -PARSE</pre>
 <p>The debugging options available are summarized in the following table:</p>
-<div class="informaltable"><a name="AEN5368" id="AEN5368"></a>
+<div class="informaltable"><a name="AEN5559" id="AEN5559"></a>
 <table border="1" frame="border" class="CALSTABLE">
 <col width="5%" title="col1">
 <col width="15%" title="col2">
@@ -5091,7 +5143,7 @@ NAS:    EAP-Success or EAP-Failure</pre>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5512" id="AEN5512">8. Frequently Asked Questions</a></h2>
+<h2 class="section"><a name="AEN5703" id="AEN5703">8. Frequently Asked Questions</a></h2>
 <ul>
 <li>
 <p><span class="bold"><b class="emphasis">Is there a Graphical User Interface of any kind?</b></span></p>
@@ -5186,7 +5238,7 @@ Router#</pre></li>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5589" id="AEN5589">9. Multi-tenant setups</a></h2>
+<h2 class="section"><a name="AEN5780" id="AEN5780">9. Multi-tenant setups</a></h2>
 <p>While using a dedictated tac_plus-ng installation per tenant is certainly possible it lacks some elegance. There are other ways:</p>
 <p>A single daemon can tell tenants apart by</p>
 <ul>
@@ -5245,7 +5297,7 @@ Router#</pre></li>
 <p>and the daemon will use the VRF name your clients did connect from as realm name.</p>
 <div class="section">
 <hr>
-<h3 class="section"><a name="AEN5623" id="AEN5623">9.1. AD, Realms and Tenants</a></h3>
+<h3 class="section"><a name="AEN5814" id="AEN5814">9.1. AD, Realms and Tenants</a></h3>
 <p>The suggested setup for giving customers limited access to NADs is:</p>
 <pre class="screen">id = tac_plus-ng {
     mavis module external { your AD configuration goes here }
@@ -5282,7 +5334,7 @@ Router#</pre></li>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5628" id="AEN5628">10. AAA rule tracing</a></h2>
+<h2 class="section"><a name="AEN5819" id="AEN5819">10. AAA rule tracing</a></h2>
 <p>The distribution includes the <tt class="literal">tactrace.pl</tt> Perl script. It's usually not installed automatically, due to some Perl dependencies that need to be met. It requires a couple of CPAN Perl modules, and a custom one. Your OS distribution might provide re-built packages for <tt class="literal">Net::IP</tt> and/or <tt class="literal">Net::TacacsPlus::Packet</tt>, so check for this first. For unavailable packages, you can do a manual install using cpan. Example for Ubuntu:</p>
 <pre class="screen">sudo apt install libnet-ip-perl
 sudo cpan install Net::TacacsPlus::Packet</pre>
@@ -5377,7 +5429,7 @@ supported as the password would show up as clear text in the process listing.</p
 127.0.0.1 ---&lt;end packet&gt;---</pre></div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5644" id="AEN5644">11. Bugs</a></h2>
+<h2 class="section"><a name="AEN5835" id="AEN5835">11. Bugs</a></h2>
 <ul>
 <li>
 <p>This documentation isn't well structured.</p>
@@ -5392,7 +5444,7 @@ supported as the password would show up as clear text in the process listing.</p
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5654" id="AEN5654">12. References</a></h2>
+<h2 class="section"><a name="AEN5845" id="AEN5845">12. References</a></h2>
 <ul>
 <li>
 <p><a class="lk" href="https://tools.ietf.org/html/draft-grant-tacacs-02" target="_top">draft-grant-tacacs-02.txt - The TACACS+ Protocol (Version 1.78)</a></p>
@@ -5404,7 +5456,7 @@ supported as the password would show up as clear text in the process listing.</p
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN5664" id="AEN5664">13. Copyrights and Acknowledgements</a></h2>
+<h2 class="section"><a name="AEN5855" id="AEN5855">13. Copyrights and Acknowledgements</a></h2>
 <p>Please see the source for copyright and licensing information of individual files.</p>
 <ul>
 <li>
@@ -5443,7 +5495,7 @@ supported as the password would show up as clear text in the process listing.</p
 </li>
 <li>
 <p>The end-user documentation included with the redistribution, if any, must include the following acknowledgment:</p>
-<a name="AEN5707" id="AEN5707"></a>
+<a name="AEN5898" id="AEN5898"></a>
 <blockquote class="BLOCKQUOTE">
 <p>This product includes software developed by Marc Huber (<code class="email">&lt;<a class="lk" href="mailto:Marc.Huber@web.de">Marc.Huber@web.de</a>&gt;</code>).</p>
 </blockquote>

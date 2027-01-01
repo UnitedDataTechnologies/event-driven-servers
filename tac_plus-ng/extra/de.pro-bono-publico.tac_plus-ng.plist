@@ -21,6 +21,14 @@
    # sudo kill -HUP `cat /var/run/tac_plus-ng.pid`
 
    will cause it to gracefully restart and to re-read the configuration file.
+
+   The Core resource limits are 0, because core files can hold keys and
+   passwords. For "coredump directory", set higher limits.
+
+   launchd has no capability sets. To start the daemon without root, add the
+   keys UserName and GroupName, and give -p a PID file in a directory that
+   this user can write to (see "Running with fewer privileges" in the
+   tac_plus-ng manual).
 -->
 <dict>
     <key>Label</key>
@@ -35,6 +43,10 @@
     </array>
     <key>KeepAlive</key>
         <dict> <key>NetworkState</key> <true/> </dict>
+    <key>SoftResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
+    <key>HardResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
 </dict>
 <!--
    Alternative approach: Start the daemon in inetd style:
@@ -60,6 +72,10 @@
         <dict> <key>Wait</key> <true/> </dict>
     <key>KeepAlive</key>
         <dict> <key>NetworkState</key> <true/> </dict>
+    <key>SoftResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
+    <key>HardResourceLimits</key>
+        <dict> <key>Core</key> <integer>0</integer> </dict>
 </dict>
 -->
 </plist>

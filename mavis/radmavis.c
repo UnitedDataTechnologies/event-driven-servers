@@ -28,6 +28,7 @@
 #define DEBUG
 #endif
 #include "misc/version.h"
+#include "misc/sig_segv.h"
 
 static void usage(void)
 {
@@ -85,6 +86,8 @@ int main(int argc, char **argv)
     int group_attribute = -1;
     char *group_attribute_name = NULL;
     char **a = argv;
+
+    backend_set_not_dumpable();
 
     if (argc < 2)
 	usage();

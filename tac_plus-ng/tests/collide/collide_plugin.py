@@ -349,7 +349,7 @@ def watch_recv(item):
         def recv(self, *args, **kwargs):
             try:
                 return original(self, *args, **kwargs)
-            except socket.timeout:
+            except TimeoutError:
                 if state["call"]:
                     record("timeout", state["node"], "alive" if self.proc.poll() is None else "exited")
                 raise

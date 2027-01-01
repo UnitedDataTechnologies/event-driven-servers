@@ -14,7 +14,7 @@ import unittest
 import urllib.parse
 
 from tactest import DaemonTestCase, Stub, features, needs_loopback_net
-from tactest.daemon import parse_only, sanitizers
+from tactest.daemon import line_end, parse_only, sanitizers
 from test_issue262 import PUBLIC_KEY
 
 HOST = "127.0.0.6"
@@ -49,7 +49,7 @@ class BackendFileForms(DaemonTestCase):
             self.files[name] = os.path.join(self.daemon.tmp, name)
             with open(self.files[name], "w") as f:
                 f.write(text)
-        self.log_start = os.path.getsize(self.daemon.stderr_path)
+        self.log_start = line_end(self.daemon.stderr_path)
 
     def log(self):
         """The daemon messages of this test."""
@@ -106,6 +106,12 @@ class BackendFileForms(DaemonTestCase):
 
     def test_user_profile_include(self):
         self.assertEqual(self.user_login('{ include = "%s" }' % self.files["profile.cfg"]), ("FAIL", True))
+        self.assertIn("'include' " + REFUSED, self.log())
+
+    def test_user_profile_include_after_a_condition(self):
+        """The parser reads the token after the ")" of a condition before it parses the condition."""
+        profile = '{ profile { script { if (service == shell) include = "%s" permit } } }' % self.files["profile.cfg"]
+        self.assertEqual(self.user_login(profile), ("FAIL", True))
         self.assertIn("'include' " + REFUSED, self.log())
 
     def form(self, kind):

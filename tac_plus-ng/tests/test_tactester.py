@@ -33,7 +33,7 @@ from tactest import (
     tactester,
     tls,
 )
-from tactest.daemon import binary, sanitizer_env
+from tactest.daemon import binary, free_udp_port, sanitizer_env
 from test_tls import PSK as TLS_PSK
 from test_tls import RADIUS_DEVICES, RADSEC, TLS_REALM, TlsTestCase, policy
 
@@ -85,10 +85,13 @@ id = tactester {
 """
 
 
-def run_tactester(test, tmp, address, port, *args, client=CLIENT, server="radius.udp", returncode=0):
-    """tactester as client of address:port, by default RADIUS/UDP: its output lines."""
+def run_tactester(test, tmp, address, port, *args, client=CLIENT, server="radius.udp", returncode=0, mask=True):
+    """tactester as client of address:port, by default RADIUS/UDP: its output lines; mask: without the value of the
+    Message-Authenticator. @SOURCE_PORT@ in client: a UDP port of the test, not one of the ephemeral range."""
     cfg = os.path.join(tmp, "tactester.cfg")
     text = client
+    if "@SOURCE_PORT@" in text:
+        text = text.replace("@SOURCE_PORT@", str(free_udp_port(address)))
     for key, value in (("@DICTIONARY@", DICTIONARY), ("@ADDRESS@", address), ("@PORT@", str(port)),
                        ("@NAS@", NAS), ("@SECRET@", SECRET)):
         text = text.replace(key, value)
@@ -99,6 +102,8 @@ def run_tactester(test, tmp, address, port, *args, client=CLIENT, server="radius
                        check=False)
     out = p.stdout.decode("utf-8", "replace")
     test.assertEqual(p.returncode, returncode, out)
+    if not mask:
+        return out.splitlines()
     # the Message-Authenticator differs for each reply
     return [re.sub(r"^Message-Authenticator=.*", "Message-Authenticator=...", line) for line in out.splitlines()]
 
@@ -197,7 +202,7 @@ class RadiusVendorFormat(DaemonTestCase):
     def assert_sent(self, attribute, logged=None):
         for mode in ("authc", "acct"):
             with self.subTest(mode=mode):
-                offset = self.daemon.log_size("radargs")
+                offset = self.daemon.log_end("radargs")
                 lines = self.client(mode, attribute)
                 self.assertEqual(lines[0], mode + " ack", lines)
                 if mode == "authc":
@@ -226,13 +231,18 @@ class RadiusVendorFormat(DaemonTestCase):
 
 PSK_KEY = "0123456789abcdef0123456789abcdef"
 
+# a DTLS client binds a port of the test: the daemon ignores a new handshake from the port of a session it still has
+TEST_SOURCE = """
+		source address = @ADDRESS@
+		source port = @SOURCE_PORT@"""
+
 DTLS_PSK_CLIENT = """
 id = tactester {
 	include = "@DICTIONARY@"
 	server radius.dtls {
 		protocol = radius.dtls
 		destination address = @ADDRESS@
-		destination port = @PORT@
+		destination port = @PORT@""" + TEST_SOURCE + """
 		tls psk id = psknas
 		tls psk key = hex @PSK_KEY@
 		timeout = 5
@@ -251,6 +261,7 @@ class DropFirstDatagram:
         test.addCleanup(self.front.close)
         test.addCleanup(self.back.close)
         self.front.bind((server[0], 0))
+        self.back.bind((server[0], free_udp_port(server[0])))  # not the port of a session that the daemon still has
         self.back.connect(server)
         self.port = self.front.getsockname()[1]
         self.dropped = 0
@@ -342,35 +353,46 @@ class MalformedReply(unittest.TestCase):
 
     ADDRESS = "127.0.0.1"
 
-    def serve(self, attributes, trailer, wrong=None, code=ACCESS_ACCEPT):
+    def serve(self, attributes, trailer, wrong=None, code=ACCESS_ACCEPT, ma_length=18):
         """Answer one request with a reply of code (default Access-Accept): attributes, Message-Authenticator, trailer.
 
         tactester looks for the Message-Authenticator before it dumps the
         reply, so a malformed attribute must come after it. wrong: ("ra", i)
         changes byte i of the Response Authenticator, ("ma", i) byte i of
         the Message-Authenticator before the Response Authenticator is computed.
+        ma_length: the length field of the Message-Authenticator; its 16 bytes of HMAC follow the length field. None:
+        the packet ends with the type of the Message-Authenticator. self.sent is set after the reply is sent;
+        self.sent_at is the time.monotonic() just before the send.
         """
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addCleanup(sock.close)
         sock.bind((self.ADDRESS, 0))
         port = sock.getsockname()[1]
         sock.settimeout(30)
+        self.sent = threading.Event()
 
         def answer():
             req, peer = sock.recvfrom(4096)
             identifier, request_authenticator = req[1], req[4:20]
             ma = len(attributes) + 2
-            attrs = attributes + bytes([radius.MESSAGE_AUTHENTICATOR, 18]) + bytes(16) + trailer
+            if ma_length is None:
+                attrs = attributes + bytes([radius.MESSAGE_AUTHENTICATOR]) + trailer
+            else:
+                attrs = attributes + bytes([radius.MESSAGE_AUTHENTICATOR, ma_length]) + bytes(16) + trailer
             head = struct.pack("!BBH", code, identifier, radius.HEADER_LEN + len(attrs))
-            mac = bytearray(hmac.new(SECRET.encode(), head + request_authenticator + attrs, hashlib.md5).digest())
-            if wrong and wrong[0] == "ma":
-                mac[wrong[1]] ^= 1
-            attrs = attrs[:ma] + bytes(mac) + attrs[ma + 16:]
+            if ma_length is not None:
+                mac = bytearray(hmac.new(SECRET.encode(), head + request_authenticator + attrs, hashlib.md5).digest())
+                if wrong and wrong[0] == "ma":
+                    mac[wrong[1]] ^= 1
+                attrs = attrs[:ma] + bytes(mac) + attrs[ma + 16:]
+                self.mac = bytes(mac)
             # RFC 2865 3: MD5(Code + Identifier + Length + Request Authenticator + Attributes + secret)
             auth = bytearray(hashlib.md5(head + request_authenticator + attrs + SECRET.encode()).digest())
             if wrong and wrong[0] == "ra":
                 auth[wrong[1]] ^= 1
+            self.sent_at = time.monotonic()     # before sendto(): tactester can end before sendto() returns
             sock.sendto(head + bytes(auth) + attrs, peer)
+            self.sent.set()
 
         t = threading.Thread(target=answer, daemon=True)
         t.start()
@@ -399,6 +421,52 @@ class MalformedReply(unittest.TestCase):
                         self.assertEqual(lines, [mode + " nak"])
                     else:
                         self.assertEqual(lines, [mode + " ack", "Reply-Message=ok", "Message-Authenticator=..."])
+
+    def test_message_authenticator_of_another_length_is_refused(self):
+        """RFC 3579 3.2: the Message-Authenticator has a length of 18. Another length fails, also with a correct HMAC
+        in the 16 bytes after the length field, and so does a packet that ends after its type."""
+        for mode, code, args in (("authc", ACCESS_ACCEPT, ("-p", "alicepw")),
+                                 ("acct", ACCOUNTING_RESPONSE, ("Acct-Status-Type=Start",))):
+            for length, trailer in ((2, b""), (17, b""), (19, b"x"), (None, b"")):
+                with self.subTest(mode=mode, length=length):
+                    port = self.serve(bytes([radius.REPLY_MESSAGE, 4]) + b"ok", trailer, code=code, ma_length=length)
+                    self.assertEqual(self.refused(port, mode, args), [mode + " nak"])
+
+    def test_second_message_authenticator_is_refused(self):
+        """RFC 3579 3.2: a packet has at most one Message-Authenticator; here the second one has the length 2."""
+        for mode, code, args in (("authc", ACCESS_ACCEPT, ("-p", "alicepw")),
+                                 ("acct", ACCOUNTING_RESPONSE, ("Acct-Status-Type=Start",))):
+            with self.subTest(mode=mode):
+                port = self.serve(bytes([radius.REPLY_MESSAGE, 4]) + b"ok", bytes([radius.MESSAGE_AUTHENTICATOR, 2]),
+                                  code=code)
+                self.assertEqual(self.refused(port, mode, args), [mode + " nak"])
+
+    def refused(self, port, mode, args):
+        """The output of tactester for a reply of serve(); the reply must come before tactester ends (no timeout)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            lines = run_tactester(self, tmp, self.ADDRESS, port, "-m", mode, "-u", "alice", *args)
+        end = time.monotonic()
+        self.assertTrue(self.sent.wait(10), "the server sent no reply")
+        self.assertLess(self.sent_at, end, "the server sent the reply after tactester ended (a timeout)")
+        return lines
+
+    def test_message_authenticator_as_received(self):
+        """tactester zeroes the Message-Authenticator for its HMAC: it prints the received value again, also in a reply
+        of almost the largest size with a last attribute longer than the rest of the packet."""
+        long = (bytes([radius.REPLY_MESSAGE, 255]) + bytes(253)) * 15 + bytes([radius.REPLY_MESSAGE, 202]) + bytes(200)
+        for mode, code, args in (("authc", ACCESS_ACCEPT, ("-p", "alicepw")),
+                                 ("acct", ACCOUNTING_RESPONSE, ("Acct-Status-Type=Start",))):
+            for name, attributes, trailer in (("short reply", bytes([radius.REPLY_MESSAGE, 4]) + b"ok", b""),
+                                              ("long reply", long, bytes([radius.REPLY_MESSAGE, 255]))):  # 4067 bytes
+                with self.subTest(mode=mode, reply=name):
+                    port = self.serve(attributes, trailer, code=code)
+                    with tempfile.TemporaryDirectory() as tmp:
+                        lines = run_tactester(self, tmp, self.ADDRESS, port, "-m", mode, "-u", "alice", *args,
+                                              mask=False)
+                    self.assertEqual(lines[0], mode + " ack")
+                    values = [line for line in lines if line.startswith("Message-Authenticator=")]
+                    self.assertEqual(len(values), 1, lines)
+                    self.assertIn(self.mac.hex(), values[0].replace(" ", "").replace(":", "").lower(), values[0])
 
     def test_two_byte_attribute_at_the_end(self):
         """An attribute of only type and length is valid at the end of the packet too."""
@@ -476,7 +544,7 @@ id = tactester {
                     conn.settimeout(30)
                     for i, body in enumerate(replies):
                         hdr = exact(conn, 12)
-                        exact(conn, struct.unpack("!I", hdr[8:12])[0])
+                        requests.append(exact(conn, struct.unpack("!I", hdr[8:12])[0]))
                         n = length if length is not None and i == len(replies) - 1 else len(body)
                         # the version and session of the request, the next sequence number, TAC_PLUS_UNENCRYPTED_FLAG
                         reply = hdr[:2] + bytes([hdr[2] + 1, 1]) + hdr[4:8] + struct.pack("!I", n) + body
@@ -490,11 +558,12 @@ id = tactester {
             except Exception as e:
                 errors.append(e)
 
-        sent, errors = [], []
+        sent, errors, requests = [], [], []
         t = threading.Thread(target=answer, daemon=True)
         t.start()
         self.addCleanup(t.join, 30)
         self.server = (t, sent, errors, len(replies))
+        self.requests = requests    # the body of each request
         return srv.getsockname()[1]
 
     def client(self, port, *args):
@@ -547,6 +616,33 @@ id = tactester {
                 args = self.MODES[name.replace("largest ", "")][0]
                 port = self.serve(body, split=name.startswith("largest"))
                 self.assertEqual(self.client(port, *args), [args[1] + " ack"])
+
+    def test_authen_method(self):
+        """-M sets authen_method in the authorization and the accounting request (RFC 8907 6.1, 7.1); tacplus is the
+        default."""
+        methods = {"none": 0x01, "line": 0x03, "enable": 0x04, "local": 0x05, "tacplus": 0x06, "radius": 0x10}
+        for mode, reply, offset in (("authz", author_reply(AUTHOR_PASS_ADD), 0), ("acct", acct_reply(ACCT_SUCCESS), 1)):
+            for name, method in [(None, 0x06)] + list(methods.items()):
+                with self.subTest(mode=mode, method=name):
+                    port = self.serve([reply])
+                    args = ["-M", name] if name else []
+                    self.assertEqual(self.client(port, "-m", mode, *args), [mode + " ack"])
+                    self.assertEqual(self.requests[0][offset], method)
+
+    def test_unknown_authen_method(self):
+        p = subprocess.run([tactester.binary(), "-M", "krb5"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           stdin=subprocess.DEVNULL, timeout=30, env=sanitizer_env(), check=False)
+        self.assertEqual((p.returncode, p.stdout.decode()),
+                         (255, 'Unknown TACACS+ authentication method "krb5", recognized methods are: none line enable '
+                               'local tacplus radius\n'))
+
+    def test_usage_lists_each_option_once(self):
+        p = subprocess.run([tactester.binary(), "-x"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           stdin=subprocess.DEVNULL, timeout=30, env=sanitizer_env(), check=False)
+        options = re.findall(r"(?m)^  (-\w)", p.stdout.decode())
+        self.assertEqual((p.returncode, len(options), sorted(set(options))),
+                         (255, len(set(options)), ["-A", "-C", "-I", "-M", "-P", "-R", "-S", "-T", "-d", "-m", "-p",
+                                                   "-s", "-u"]))
 
     def test_authorization_arguments_after_a_server_message(self):
         args = [b"priv-lvl=15", b"cmd=show"]
@@ -754,6 +850,26 @@ class Radius11DtlsPsk(unittest.TestCase):
         """psk_use_session_cb() gave the DTLS 1.3 offer a TLS 1.3 session: OpenSSL stopped with "bad psk"."""
         self.assertIn("CIPHER is ECDHE-PSK-CHACHA20-POLY1305", self.handshake("-dtls1_2", options=DTLS12_PSK_CIPHER))
 
+    @unittest.skipUnless("-dtls1" in S_SERVER_OPTIONS, "openssl s_server has no DTLS 1.0")
+    def test_dtls10_server_is_refused(self):
+        """DTLS 1.2 is the minimum, also with radius/1.1; @SECLEVEL=0 on both sides lets only the version refuse it."""
+        weak = "PSK-AES128-CBC-SHA:@SECLEVEL=0"
+        for alpn in (False, True):
+            with self.subTest(alpn=alpn):
+                server = SServer(self, self.ADDRESS, ["-dtls1", "-nocert", "-psk_identity", "psknas", "-psk", PSK_KEY,
+                                                      "-alpn", "radius/1.1", "-cipher", weak])
+                client = DTLS_PSK_CLIENT.replace("timeout = 5", "timeout = 1").replace(
+                    "\t\tretry = 0\n", '\t\tretry = 0\n\t\ttls ciphers = "%s"\n' % weak
+                    + ("\t\ttls alpn = radius/1.1\n" if alpn else ""))
+                with tempfile.TemporaryDirectory() as tmp:
+                    lines = run_tactester(self, tmp, self.ADDRESS, server.port, "-m", "authc", "-u", "alice", "-p",
+                                          "alicepw", client=client, server="radius.dtls", returncode=255)
+                self.assertEqual(lines, ["Connection setup failed"])
+                out = server.output(rb"(CIPHER is .*|ERROR\n.*)\n")
+                self.assertNotIn("CIPHER is", out)
+                # the alert of tactester (OpenSSL 3), or s_server refuses the version of the ClientHello (OpenSSL 4)
+                self.assertRegex(out, "alert protocol version|unsupported protocol")
+
     @unittest.skipUnless("-dtls1_3" in S_SERVER_OPTIONS and OPENSSL_VERSION >= (4, 1),
                          "openssl s_server or tactester has no DTLS 1.3 (OpenSSL 4.1)")
     def test_dtls13_server(self):
@@ -908,7 +1024,7 @@ id = tactester {
 	server s {
 		protocol = @PROTOCOL@
 		destination address = @ADDRESS@
-		destination port = @PORT@
+		destination port = @PORT@@SOURCE@
 		tls cert-file = "%s"
 		tls key-file = "%s"
 		tls ca-file = "%s"
@@ -922,6 +1038,7 @@ id = tactester {
     def login(self, protocol, alpn):
         client = self.CLIENT % (self.certs["certnas"][0], self.certs["certnas"][1], self.ca.cert)
         client = client.replace("@PROTOCOL@", protocol).replace("@ALPN@", "\n\t\ttls alpn = radius/1.1" if alpn else "")
+        client = client.replace("@SOURCE@", TEST_SOURCE if protocol == "radius.dtls" else "")
         port = self.daemon.ports["tls" if protocol == "radius.tls" else "dtls"]
         return run_tactester(self, self.daemon.tmp, self.daemon.address, port, "-m", "authc", "-u", "alice",
                              "-p", "alicepw", client=client, server="s")
@@ -990,6 +1107,43 @@ id = tactester {
         self.assertEqual(p.returncode, 255, out)
         self.assertIn("Connection setup failed", out)
         self.assertNotRegex(out, r"Sanitizer|runtime error:")
+
+
+@unittest.skipUnless(tactester.binary(), "no tactester; run-tests builds it only with OpenSSL")
+class SourcePort(unittest.TestCase):
+    """"source port" binds the client socket to that port of the source address."""
+
+    ADDRESS = "127.0.0.1"
+    CLIENT = """
+id = tactester {
+	server u {
+		protocol = radius.udp
+		destination address = @ADDRESS@
+		destination port = @PORT@@SOURCE@
+		key = @SECRET@
+		timeout = 1
+		retry = 0
+	}
+}
+"""
+
+    def test_request_comes_from_the_source_port(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server, tempfile.TemporaryDirectory() as tmp:
+            server.bind((self.ADDRESS, free_udp_port(self.ADDRESS)))
+            port = free_udp_port(self.ADDRESS)
+            client = self.CLIENT.replace("@SOURCE@", TEST_SOURCE.replace("@SOURCE_PORT@", str(port)))
+            # the server does not answer: tactester gives up after its timeout
+            self.assertEqual(run_tactester(self, tmp, self.ADDRESS, server.getsockname()[1], "-m", "authc", "-u",
+                                           "alice", "-p", "alicepw", client=client, server="u"), ["authc nak"])
+            server.settimeout(5)
+            _, source = server.recvfrom(4096)
+        self.assertEqual(source, (self.ADDRESS, port))
+
+    def test_source_port_needs_a_source_address(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = run_tactester(self, tmp, self.ADDRESS, 1812, "-P", client=self.CLIENT.replace(
+                "@SOURCE@", "\n\t\tsource port = 1813"), server="u", returncode=78)
+        self.assertIn("Source port needs a source address", "\n".join(out))
 
 
 @unittest.skipUnless(tactester.binary(), "no tactester; run-tests builds it only with OpenSSL")

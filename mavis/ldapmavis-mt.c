@@ -27,6 +27,7 @@
 #endif
 #include "misc/utf.h"
 #include "misc/version.h"
+#include "misc/sig_segv.h"
 
 #define TRISTATE_DUNNO  0
 #define TRISTATE_YES    1
@@ -1767,6 +1768,8 @@ static void set_scope(char *scope_str, int *scope)
 
 int main(int argc, char **argv __attribute__((unused)))
 {
+    backend_set_not_dumpable();
+
     if (argc > 1)
 	usage();
 

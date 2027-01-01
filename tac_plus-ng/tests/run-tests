@@ -26,7 +26,7 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 #
-# Build tac_plus-ng, tactester and tac_plus into a private prefix and run the tests against it.
+# Build tac_plus-ng, tactester, tac_plus and mavisd into a private prefix and run the tests against it.
 #
 # usage: tac_plus-ng/tests/run-tests [--build-only] [pytest arguments ...]
 #
@@ -71,7 +71,7 @@ if [ -z "$TACTEST_PREFIX" ]; then
 	FLAGS="CC=${CC-} TACTEST_CC=${TACTEST_CC-} TACTEST_CONFIGURE=${TACTEST_CONFIGURE-}"
 	# no -j: the Makefiles don't declare the dependencies a parallel build needs
 	# shellcheck disable=SC2086
-	./configure --prefix="$TACTEST_PREFIX" ${TACTEST_CC:+"--with-cc=$TACTEST_CC"} $TACTEST_CONFIGURE tac_plus-ng tactester tac_plus
+	./configure --prefix="$TACTEST_PREFIX" ${TACTEST_CC:+"--with-cc=$TACTEST_CC"} $TACTEST_CONFIGURE tac_plus-ng tactester tac_plus mavisd
 	$MAKE
 	$MAKE install
 	echo "$FLAGS" > "$STAMP"

@@ -47,6 +47,7 @@ openssl_available() and dtls_client_available() let a test skip when the
 command or its DTLS client is missing.
 """
 
+import ctypes
 import os
 import re
 import select
@@ -58,8 +59,17 @@ import subprocess
 import tempfile
 import threading
 import time
+import unittest
 
 from .daemon import free_udp_port, scratch_dir
+
+
+class _Str(ctypes.Structure):
+    _fields_ = [("txt", ctypes.c_char_p), ("len", ctypes.c_size_t)]
+
+
+# sizeof(struct tls_data) (headers.h): 15 str_t, the SAN array and its count, the fingerprint list
+TLS_DATA_SIZE = 15 * ctypes.sizeof(_Str) + 2 * ctypes.sizeof(ctypes.c_void_p) + ctypes.sizeof(ctypes.c_size_t)
 
 
 # CA.issue() default for eku: tells "no eku argument" from an explicit
@@ -98,6 +108,23 @@ def _openssl(*args, cwd=None):
     if p.returncode:
         raise RuntimeError("openssl %s failed:\n%s" % (" ".join(args), p.stdout.decode("utf-8", "replace")))
     return p.stdout
+
+
+# a cipher list at OpenSSL level 0 ("@SECLEVEL=0"): a client context with it takes a SHA-1 or RSA 1024 certificate
+SECLEVEL_0 = "DEFAULT:@SECLEVEL=0"
+# an OPENSSL_CONF that sets level 0 at SSL_CTX_new(): only an explicit level of the daemon refuses a weak certificate
+SECLEVEL_0_CNF = ("openssl_conf = init\n[init]\nssl_conf = ssl\n[ssl]\nsystem_default = system\n"
+                  "[system]\nCipherString = %s\n" % SECLEVEL_0)
+
+
+def issue_sha1(ca, name, subject):
+    """ca.issue() with a SHA-1 signature; SkipTest where the crypto policy of the host refuses SHA-1 signatures."""
+    try:
+        return ca.issue(name, subject, digest="sha1")
+    except RuntimeError as e:
+        if "invalid digest" not in str(e):
+            raise
+        raise unittest.SkipTest("the OpenSSL of the host refuses SHA-1 signatures") from e
 
 
 class CA:
@@ -142,7 +169,7 @@ class CA:
                                     "subjectKeyIdentifier = hash\n")
 
     def issue(self, name, subject, server=False, san=None, days=2, expired=False, aki="keyid",
-              issuer=None, ca=False, rsa_bits=None, eku=_EKU_DEFAULT, string_mask=None):
+              issuer=None, ca=False, rsa_bits=None, eku=_EKU_DEFAULT, string_mask=None, digest="sha256"):
         """(certificate, key) for subject, e.g. "/CN=nas1"; san e.g. "DNS:nas1, IP:127.0.0.5".
 
         expired: valid for one day in 2020. "openssl x509 -req" takes no
@@ -157,6 +184,7 @@ class CA:
         issuer: (certificate, key) of an intermediate CA to sign with
         instead of the root. ca: make an intermediate CA certificate.
         rsa_bits: an RSA key of this size instead of EC P-256, e.g. 1024.
+        digest: the digest of the signature, e.g. "sha1".
 
         eku is the extendedKeyUsage value. When it is not given, it is
         "clientAuth" for a client certificate and "serverAuth" for
@@ -198,22 +226,28 @@ class CA:
             with open(os.path.join(db, "serial"), "w") as f:
                 f.write("01\n")
             cnf = self._ext(name + ".ca.cnf", "[ca]\ndefault_ca = c\n[c]\ndatabase = %s/index.txt\nserial = %s/serial\n"
-                                              "new_certs_dir = %s\ndefault_md = sha256\npolicy = p\n"
-                                              "unique_subject = no\n[p]\ncommonName = optional\n" % (db, db, db))
+                                              "new_certs_dir = %s\ndefault_md = %s\npolicy = p\n"
+                                              "unique_subject = no\n[p]\ncommonName = optional\n"
+                                              % (db, db, db, digest))
             _openssl("ca", "-batch", "-notext", "-config", cnf, "-cert", ca_cert, "-keyfile", ca_key,
                      "-in", csr, "-extfile", ext, "-startdate", "20200101000000Z", "-enddate", "20200102000000Z",
                      "-out", crt)
         else:
             _openssl("x509", "-req", "-in", csr, "-CA", ca_cert, "-CAkey", ca_key, "-CAcreateserial",
-                     "-days", str(days), "-sha256", "-extfile", ext, "-out", crt)
+                     "-days", str(days), "-" + digest, "-extfile", ext, "-out", crt)
         return crt, key
 
-    def context(self, cert=None, minimum=ssl.TLSVersion.TLSv1_3, maximum=None):
-        """A client context that trusts this CA; cert = (certificate, key) to present."""
+    def context(self, cert=None, minimum=ssl.TLSVersion.TLSv1_3, maximum=None, ciphers=None):
+        """A client context that trusts this CA; cert = (certificate, key) to present.
+
+        ciphers: the TLS 1.2 cipher list, set before the certificate, so "@SECLEVEL=0" lets in a weak one.
+        """
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.minimum_version = minimum
         if maximum is not None:
             ctx.maximum_version = maximum
+        if ciphers is not None:
+            ctx.set_ciphers(ciphers)
         ctx.load_verify_locations(self.cert)
         if cert:
             ctx.load_cert_chain(*cert)
@@ -343,7 +377,7 @@ class SClientSocket:
         if not self.peeked:
             r, _, _ = select.select([self.out], [], [], self.timeout)
             if not r:
-                raise socket.timeout("timed out")
+                raise TimeoutError("timed out")
             self.peeked = os.read(self.out, 65536)
         data = self.peeked[:n]
         if not flags & socket.MSG_PEEK:

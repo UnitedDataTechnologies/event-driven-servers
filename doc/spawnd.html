@@ -14,7 +14,7 @@
 <div class="TITLEPAGE">
 <h1 class="title"><a name="AEN2" id="AEN2">spawnd</a></h1>
 <h3 class="author"><a name="AEN4" id="AEN4">Marc Huber</a></h3>
-<span class="releaseinfo">$Id: ed6a9ae32af9bc1b83a15319b9ab00cc4583695c $<br></span>
+<span class="releaseinfo">$Id: 9d7803ed0fa69861a6f1045aed4433a32a2c04f9 $<br></span>
 <hr></div>
 <div class="TOC">
 <dl>
@@ -57,13 +57,13 @@
 <dd>
 <dl>
 <dt>8.3.1. <a class="lk" href="#AEN699">Init scripts</a></dt>
-<dt>8.3.2. <a class="lk" href="#AEN704">launchd</a></dt>
-<dt>8.3.3. <a class="lk" href="#AEN715">systemd</a></dt>
+<dt>8.3.2. <a class="lk" href="#AEN740">launchd</a></dt>
+<dt>8.3.3. <a class="lk" href="#AEN754">systemd</a></dt>
 </dl>
 </dd>
 </dl>
 </dd>
-<dt>9. <a class="lk" href="#AEN724">Copyrights and Acknowledgements</a></dt>
+<dt>9. <a class="lk" href="#AEN772">Copyrights and Acknowledgements</a></dt>
 </dl>
 </div>
 <div class="section">
@@ -578,11 +578,13 @@ id = tac_plus {
 <div class="section">
 <hr>
 <h4 class="section"><a name="AEN699" id="AEN699">8.3.1. Init scripts</a></h4>
-<p>The distribution comes with a couple of System V style init scripts, e.g. <tt class="literal">tac_plus/doc/etc_init.d_tac_plus</tt>. Copy this script to a location appropriate to your system (e.g. <tt class="literal">/etc/init.d/tac_plus</tt> and create the relevant symbolic or hardlinks. See your systems documentation for details.</p>
+<p>The distribution comes with a couple of System V style init scripts, e.g. <tt class="literal">tac_plus/extra/etc_init.d_tac_plus</tt>. Copy this script with mode 0755 to a location appropriate to your system (e.g. <tt class="literal">/etc/init.d/tac_plus</tt> and create the relevant symbolic or hardlinks. See your systems documentation for details.</p>
+<p>The init scripts set the core file limit to 0 (<tt class="literal">ulimit -c</tt>), because core files can hold keys and passwords. The variable <tt class="literal">CORELIMIT</tt> sets the value: <tt class="literal">0</tt> or <tt class="literal">unlimited</tt>. For other values, the script stops with an error. If you set <tt class="literal">coredump directory</tt>, set <tt class="literal">CORELIMIT=unlimited</tt> in the file that the script reads at the start (for example <tt class="literal">/etc/default/tacplus-tac_plus</tt>). A new value applies at the next <tt class="literal">start</tt> of the script: it sets the limit, checks the configuration, and then stops the running daemon and starts it again. <tt class="literal">restart</tt> and <tt class="literal">reload</tt> only send <tt class="literal">SIGHUP</tt>, and the daemon keeps its limit.</p>
+<p>If the init scripts run as root and the <tt class="literal">setpriv</tt> program of util-linux is available, the init scripts of <span class="bold"><b class="emphasis">tac_plus-ng</b></span> and <span class="bold"><b class="emphasis">tac_plus</b></span> run the configuration check and the daemon with <tt class="literal">setpriv --bounding-set</tt> at <tt class="literal">start</tt>. Then the daemon keeps only the capabilities in the variable <tt class="literal">CAPS</tt>: by default <tt class="literal">net_bind_service,setuid,setgid,net_raw,dac_override,chown,audit_write</tt> (the <span class="bold"><b class="emphasis">tac_plus-ng</b></span> documentation, "Running with fewer privileges", tells why). Set <tt class="literal">CAPS</tt> in the file that the script reads at the start, as a list with commas, or set <tt class="literal">CAPS=all</tt> to start the daemon without this limit. For other values, and for a name that <tt class="literal">setpriv</tt> does not know, the script stops with an error before it stops a running daemon. Root without <tt class="literal">CAP_SETPCAP</tt> (for example in a container) cannot limit the capabilities: then the script also stops with an error, and you must set <tt class="literal">CAPS=all</tt>. With <tt class="literal">userid</tt> or <tt class="literal">groupid</tt>, keep <tt class="literal">setuid</tt> and <tt class="literal">setgid</tt> in <tt class="literal">CAPS</tt>: the configuration check does not change the user, so it cannot find this error. The <tt class="literal">setpriv</tt> program of BusyBox cannot set the capabilities: without the <tt class="literal">setpriv</tt> program of util-linux, the script starts the daemon without this limit. The init scripts of <span class="bold"><b class="emphasis">ftpd</b></span> and <span class="bold"><b class="emphasis">tcprelay</b></span> have <tt class="literal">CAPS=all</tt>.</p>
 </div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN704" id="AEN704">8.3.2. launchd</a></h4>
+<h4 class="section"><a name="AEN740" id="AEN740">8.3.2. launchd</a></h4>
 <p>On MacOS, create a file <tt class="literal">/Library/LaunchDaemons/de.pro-bono-publico.tac_plus.plist</tt> that consists of:</p>
 <pre class="screen">&lt;?xml version="1.0" encoding="UTF-8"?&gt;
 &lt;!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
@@ -600,15 +602,20 @@ id = tac_plus {
     &lt;/array&gt;
     &lt;key&gt;KeepAlive&lt;/key&gt;
         &lt;dict&gt; &lt;key&gt;NetworkState&lt;/key&gt; &lt;true/&gt; &lt;/dict&gt;
+    &lt;key&gt;SoftResourceLimits&lt;/key&gt;
+        &lt;dict&gt; &lt;key&gt;Core&lt;/key&gt; &lt;integer&gt;0&lt;/integer&gt; &lt;/dict&gt;
+    &lt;key&gt;HardResourceLimits&lt;/key&gt;
+        &lt;dict&gt; &lt;key&gt;Core&lt;/key&gt; &lt;integer&gt;0&lt;/integer&gt; &lt;/dict&gt;
 &lt;/dict&gt;
 &lt;/plist&gt;</pre>
+<p>The <tt class="literal">Core</tt> resource limits set the core file limit to 0, because core files can hold keys and passwords. If you set <tt class="literal">coredump directory</tt>, set higher limits.</p>
 <p>Then tell <tt class="literal">launchd</tt> about this configuration:</p>
 <pre class="screen"># sudo launchctl load -w /Library/LaunchDaemons/de.pro-bono-publico.tac_plus.plist</pre>
 <p>The daemon will write its process id to <tt class="literal">/var/run/tac_plus.pid</tt>, and you may make it re-read its configuration file by issuing</p>
 <pre class="screen"># sudo kill -HUP `cat /var/run/tac_plus.pid`</pre></div>
 <div class="section">
 <hr>
-<h4 class="section"><a name="AEN715" id="AEN715">8.3.3. systemd</a></h4>
+<h4 class="section"><a name="AEN754" id="AEN754">8.3.3. systemd</a></h4>
 <p>For <tt class="literal">systemd</tt> you'll have to create an appropriate <span class="emphasis"><i class="emphasis">configuration unit</i></span>. Copy</p>
 <pre class="screen">[Unit]
 Description=TACACS+ Service
@@ -619,17 +626,21 @@ ExecStart=/usr/local/sbin/tac_plus -f /usr/local/etc/tac_plus.cfg
 KillMode=process
 Restart=always
 ExecReload=/bin/kill -HUP $MAINPID
+LimitCORE=0
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_AUDIT_WRITE
 
 [Install]
 WantedBy=multi-user.target</pre>
 <p>to <tt class="literal">/etc/systemd/system/tac_plus.service</tt>, then enable and start the service:</p>
 <pre class="screen"># sudo systemctl enable tac_plus.service
-# sudo systemctl start tac_plus.service</pre></div>
+# sudo systemctl start tac_plus.service</pre>
+<p><tt class="literal">LimitCORE=0</tt> stops the core files that the kernel writes to a file, because core files can hold keys and passwords. A <tt class="literal">kernel.core_pattern</tt> that sends cores to a program (for example systemd-coredump) has its own settings. If you set <tt class="literal">coredump directory</tt>, set <tt class="literal">LimitCORE=infinity</tt>. <tt class="literal">CapabilityBoundingSet=</tt> keeps only the capabilities that the daemon needs. The units in <tt class="literal">tac_plus/extra/</tt> and <tt class="literal">tac_plus-ng/extra/</tt> also have more options that limit the daemon, as comments. The section "Running with fewer privileges" of the <span class="bold"><b class="emphasis">tac_plus-ng</b></span> manual tells how to use them.</p>
+</div>
 </div>
 </div>
 <div class="section">
 <hr>
-<h2 class="section"><a name="AEN724" id="AEN724">9. Copyrights and Acknowledgements</a></h2>
+<h2 class="section"><a name="AEN772" id="AEN772">9. Copyrights and Acknowledgements</a></h2>
 <p>Please see the source for copyright and licensing information of individual files.</p>
 <ul>
 <li>
@@ -651,7 +662,7 @@ WantedBy=multi-user.target</pre>
 </li>
 <li>
 <p>The end-user documentation included with the redistribution, if any, must include the following acknowledgment:</p>
-<a name="AEN747" id="AEN747"></a>
+<a name="AEN795" id="AEN795"></a>
 <blockquote class="BLOCKQUOTE">
 <p>This product includes software developed by Marc Huber (<code class="email">&lt;<a class="lk" href="mailto:Marc.Huber@web.de">Marc.Huber@web.de</a>&gt;</code>).</p>
 </blockquote>

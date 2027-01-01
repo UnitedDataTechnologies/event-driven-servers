@@ -54,9 +54,9 @@ import time
 import unittest
 from unittest import mock
 
-from tactest import (GROUP_DB, LINUX, SOURCE, DaemonTestCase, Stub, Syslog, concurrently, config, cpu_bound_connection,
-                     cpu_seconds, crypto, detect, features, needs_loopback_net, needs_syslog, prefix, run_in_namespace,
-                     run_in_pid_namespace, run_with_group_db, syslog_outside, tacacs)
+from tactest import (GROUP_DB, LINUX, PARSE_ERROR_FIRST_LINE, SOURCE, DaemonTestCase, Stub, Syslog, concurrently, config,
+                     cpu_bound_connection, cpu_seconds, crypto, features, needs_loopback_net, needs_syslog, prefix,
+                     run_in_namespace, run_in_pid_namespace, run_with_group_db, syslog_outside, tacacs)
 from tactest.daemon import DaemonError, alive as daemon_alive, parse_only, sanitizer_env, sanitizers, scratch_dir
 from test_radius import DICTIONARY, NAS, SECRET
 from test_radius_callcheck import CACHE_PERIOD, MAB_USER, TUNNEL_PRIVATE_GROUP_ID, mab, wait_until_expired
@@ -188,6 +188,24 @@ class BackendFailedNotAscii(DaemonTestCase):
 		enable 15 = login
 		augmented-enable = permit
 	}
+	device enabledevice {
+		address = 127.0.0.93
+		key = tactest
+		enable 15 = clear devicepw
+	}
+	device enabledevicefallback {
+		address = 127.0.0.94
+		key = tactest
+		enable 15 = clear devicepw
+		authentication fallback = permit
+	}
+	# the default enable user acl, and demo
+	acl placeholder {
+		if (user =~ "^[$$]enab..?[$$]$$") permit
+		if (user =~ ^demo$$) permit
+		deny
+	}
+	enable user acl = placeholder
 """ + PERMIT
     BACKEND_FAILED = ("ERROR", "Authentication backend failure.")
 
@@ -234,6 +252,20 @@ class BackendFailedNotAscii(DaemonTestCase):
         self.backend_error("AUTH")
         r = self.connect(source="127.0.0.92").enable("alice old", user="$enable$")
         self.assertEqual(self.answer(r), self.BACKEND_FAILED, r)
+
+    def test_enable_with_the_device_password(self):
+        """An ERROR to INFO is not "user not found": the enable password of the device applies only with the fallback."""
+        self.backend_error("INFO")
+        self.assertEqual(self.answer(self.connect(source="127.0.0.93").enable("devicepw", user="alice")), self.BACKEND_FAILED)
+        self.assertEqual(self.connect(source="127.0.0.94").enable("devicepw", user="alice").status_name, "PASS")
+
+    def test_enable_without_a_user_name(self):
+        """An ERROR to the INFO for the empty or a placeholder user name: there is no user to find, the enable password of the device decides."""
+        self.stub.set(result={"INFO": "ERROR"})
+        before = self.stub.count(type="INFO")
+        self.assertEqual(self.connect(source="127.0.0.93").enable("devicepw").status_name, "PASS")
+        self.assertEqual(self.connect(source="127.0.0.93").enable("devicepw", user="demo").status_name, "PASS")
+        self.assertEqual([(e["user"], e["result"]) for e in self.stub.requests(type="INFO")[before:]], [("", "ERROR"), ("demo", "ERROR")])
 
 
 AUGMENTED_ENABLE = Stub.module(childs=(1, 1)) + BACKEND + """
@@ -2515,7 +2547,7 @@ class CachedUserRealm(DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
                 request = av[b"49"].decode()
@@ -2784,7 +2816,7 @@ class CachedUserRealm(DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
                 user = av[b"4"].decode()
@@ -6805,7 +6837,8 @@ class MalformedListOfANonAckAnswer(DaemonTestCase):
                 with d.connect() as c:
                     self.assertEqual(c.ascii_login("alice", "pw").status_name, "ERROR")
                 # only the result of the answer applies: an authorization reply starts with the user response
-                r = d.connect().author("alice", ["service=shell", "cmd="])
+                with d.connect() as c:
+                    r = c.author("alice", ["service=shell", "cmd="])
                 self.assertEqual(r.status_name, "ERROR", r)
                 self.assertNotIn("from the answer", r.server_msg)
 
@@ -6831,7 +6864,8 @@ class MalformedListOfANonAckAnswer(DaemonTestCase):
         d = self.start_daemon(module + FAIL_CLOSED_POLICY)
         stub = Stub(d)
         stub.set(users={"bob": {"password": "pw", "non_ack": self.MALFORMED[0]}}, result={"bob": "ERROR"})
-        r = d.connect(source="127.0.10.1").author("bob", ["service=shell", "cmd="], authen_method=5)
+        with d.connect(source="127.0.10.1") as c:
+            r = c.author("bob", ["service=shell", "cmd="], authen_method=5)
         self.assertEqual(r.status_name, "FAIL")
         self.assertEqual([e["result"] for e in stub.requests()], ["ERROR"])
 
@@ -6896,7 +6930,8 @@ class LibmavisRefusesAMalformedList(DaemonTestCase):
                 with d.connect() as c:
                     self.assertEqual(c.ascii_login("alice", "pw").status_name, "ERROR")
                 # an authorization reply starts with the user response
-                r = d.connect().author("alice", ["service=shell", "cmd="])
+                with d.connect() as c:
+                    r = c.author("alice", ["service=shell", "cmd="])
                 self.assertEqual(r.status_name, "ERROR", r)
                 self.assertNotIn("from the answer", r.server_msg)
 
@@ -6929,12 +6964,15 @@ class LibmavisRefusesAMalformedList(DaemonTestCase):
                                       + FAIL_CLOSED_POLICY)
                 stub = Stub(d)
                 # it applies to a user that the backend does not know
-                self.assertEqual(d.connect(source="127.0.10.1").author("nobody", ["service=shell", "cmd="],
-                                                                      authen_method=5).status_name, "PASS_ADD")
+                with d.connect(source="127.0.10.1") as c:
+                    r = c.author("nobody", ["service=shell", "cmd="], authen_method=5)
+                self.assertEqual(r.status_name, "PASS_ADD")
                 for attributes in self.MALFORMED:
                     stub.set(users={"bob": dict(password="pw", **attributes)})
-                    self.assertEqual(d.connect().ascii_login("bob", "pw").status_name, "FAIL")
-                    r = d.connect(source="127.0.10.1").author("bob", ["service=shell", "cmd="], authen_method=5)
+                    with d.connect() as c:
+                        self.assertEqual(c.ascii_login("bob", "pw").status_name, "FAIL")
+                    with d.connect(source="127.0.10.1") as c:
+                        r = c.author("bob", ["service=shell", "cmd="], authen_method=5)
                     self.assertEqual(r.status_name, "FAIL", attributes)
                 self.assertEqual([f for _, _, files in os.walk(cache) for f in files], [])
 
@@ -7123,7 +7161,8 @@ class PasswordChange(DaemonTestCase):
                 d = self.start_daemon(Stub.module(childs=(1, 1)) + backend + PERMIT)
                 stub = Stub(d)
                 stub.set(users={"alice": user}, result={"alice:CHAL": result})
-                r = d.connect().ascii_login("alice", "pw")
+                with d.connect() as c:
+                    r = c.ascii_login("alice", "pw")
                 self.assertEqual(r.status_name, status, r)
                 self.assertEqual([(e["type"], e["result"]) for e in stub.requests()], requests)
 
@@ -8514,6 +8553,244 @@ class TacauthLimitConcurrent(DaemonTestCase):
             self.assertEqual(c.pap("alice", "wrong").status_name, "FAIL")
         self.assertEqual(self.count(), 1)
 
+    @contextlib.contextmanager
+    def unreadable(self, d, case, path):
+        """A connection to d while the module cannot read the count file path."""
+        if case == "no-descriptor":
+            with self.free_descriptors(d, 0) as c:
+                yield c
+        elif case == "no-read-permission":
+            os.chmod(path, 0)
+            try:
+                with self.connect(d) as c:
+                    yield c
+            finally:
+                os.chmod(path, 0o600)
+        elif case == "no-search-permission":
+            # fstatat() of the subdirectory fails with EACCES
+            os.chmod(self.dir, 0o600)
+            try:
+                with self.connect(d) as c:
+                    yield c
+            finally:
+                os.chmod(self.dir, 0o700)
+        else:
+            # "read-error-once": only the read of mavis_send_in() fails, the one of mavis_recv_out() works
+            name = "fail-read-count-once" if case == "read-error-once" else "fail-read-count"
+            self.hook.arm(name)
+            try:
+                with self.connect(d) as c:
+                    yield c
+            finally:
+                if os.path.exists(self.hook.path(name)):
+                    os.unlink(self.hook.path(name))
+
+    def check_unreadable_count(self, cases, hook):
+        """For each user, case: a failed login, then the login with the right password while the module cannot read
+        the count. It fails, does not go to the backend and does not change the count file."""
+        d, stub = self.start("one", hook=hook)
+        stub.set(users={user: {"password": "pw"} for user in cases})
+        for user, case in cases.items():
+            with self.subTest(case=case):
+                if case in ("no-read-permission", "no-search-permission") and os.geteuid() == 0:
+                    continue
+                files = set(self.count_files())
+                with d.connect() as c:
+                    self.assertEqual(c.pap(user, "wrong").status_name, "FAIL")
+                (path,) = set(self.count_files()) - files
+                with open(path, "rb") as f:
+                    data = f.read()
+                    st = os.fstat(f.fileno())
+                    before = stub.count()
+                    with self.unreadable(d, case, path) as c:
+                        r = c.pap(user, "pw")
+                    self.assertEqual((r.status_name, stub.requests()[before:]), ("FAIL", []))
+                    self.assertIn("try again later", r.server_msg)
+                    # the refusal is not counted: the file is the same
+                    now = os.stat(path)
+                    self.assertEqual((now.st_ino, now.st_mtime_ns), (st.st_ino, st.st_mtime_ns))
+                    f.seek(0)
+                    self.assertEqual(f.read(), data)
+                with d.connect() as c:
+                    self.assertEqual(c.pap(user, "pw").status_name, "PASS")
+
+    @unittest.skipUnless(LINUX, "/proc and prlimit()")
+    def test_unreadable_count_fails_the_login(self):
+        """The module cannot open the count file: the login fails and does not go to the backend.
+
+        The module took a failed open as no count, so the login went to the backend without the limit.
+        """
+        self.check_unreadable_count({"alice": "no-descriptor", "bob": "no-read-permission", "erin": "no-search-permission"},
+                                    hook=False)
+
+    @unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+    def test_read_error_of_the_count_fails_the_login(self):
+        """The module cannot read the open count file: the login fails and does not go to the backend.
+
+        The module took a failed read as no count. "read-error-once": only the read of mavis_send_in() fails, so the
+        refusal must not come back to mavis_recv_out() as a failed authentication.
+        """
+        self.check_unreadable_count({"carol": "read-error", "dave": "read-error-once"}, hook=True)
+
+    def test_count_file_without_a_count_fails_the_login(self):
+        """A count file whose first line is not "count = N" is a count that the module cannot read.
+
+        The module took such a file as count 0: the login went to the backend without the limit.
+        """
+        d, stub = self.start("one", hook=False)
+        cases = {"alice": b"", "bob": b"user = bob\n"}
+        stub.set(users={user: {"password": "pw"} for user in cases})
+        for user, content in cases.items():
+            with self.subTest(content=content):
+                files = set(self.count_files())
+                with d.connect() as c:
+                    self.assertEqual(c.pap(user, "wrong").status_name, "FAIL")
+                (path,) = set(self.count_files()) - files
+                with open(path, "r+b") as f:
+                    f.write(content)
+                    f.truncate()
+                st = os.stat(path)
+                before = stub.count()
+                with d.connect() as c:
+                    r = c.pap(user, "pw")
+                self.assertEqual((r.status_name, stub.requests()[before:]), ("FAIL", []))
+                self.assertIn("try again later", r.server_msg)
+                now = os.stat(path)
+                self.assertEqual((now.st_ino, now.st_mtime_ns, now.st_size), (st.st_ino, st.st_mtime_ns, len(content)))
+
+    def check_count_unreadable_at_the_backend_answer(self, case):
+        """The backend answers FAIL after the module made the count unreadable (case): the count file stays."""
+        d, stub = self.start("one", hook=case == "read-error")
+        with d.connect() as c:
+            self.assertEqual(c.pap("alice", "wrong").status_name, "FAIL")
+        n = stub.requests()[-1]["n"] + 1
+        stub.set(users={"alice": {"password": "pw"}}, hold=n)
+        with open(self.path(), "rb") as f, self.connect(d) as c:
+            data = f.read()
+            st = os.fstat(f.fileno())
+            s = c.session()
+            s.send(tacacs.Packet.authen_start(user="alice", data="wrong", authen_type=tacacs.AUTHEN_TYPE_PAP,
+                                              version=tacacs.VERSION_ONE))
+            deadline = time.monotonic() + 10
+            while stub.requests()[-1]["n"] < n:
+                self.assertLess(time.monotonic(), deadline, "the request did not reach the backend")
+                time.sleep(0.01)
+            if case == "no-read-permission":
+                os.chmod(self.path(), 0)
+            elif case == "no-count":
+                f.seek(0)
+                with open(self.path(), "r+b") as g:
+                    g.write(b"user = alice\n")
+                    g.truncate()
+                data = f.read()
+                st = os.fstat(f.fileno())
+            else:
+                self.hook.arm("fail-read-count")
+            try:
+                stub.release(n)
+                self.assertEqual(tacacs.AuthenReply(s.recv()).status_name, "FAIL")
+            finally:
+                if case == "no-read-permission":
+                    os.chmod(self.path(), 0o600)
+                elif case == "read-error":
+                    os.unlink(self.hook.path("fail-read-count"))
+            now = os.stat(self.path())
+            self.assertEqual((now.st_ino, now.st_mtime_ns), (st.st_ino, st.st_mtime_ns))
+            f.seek(0)
+            self.assertEqual(f.read(), data)
+        if case != "no-count":
+            self.assertEqual(self.count(), 1)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads a file with mode 0")
+    def test_count_without_read_permission_at_the_backend_answer(self):
+        """A count that the module cannot open when the backend answers FAIL stays as it is.
+
+        The module took the count as 0 and wrote a new count file with count 1.
+        """
+        self.check_count_unreadable_at_the_backend_answer("no-read-permission")
+
+    @unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+    def test_read_error_of_the_count_at_the_backend_answer(self):
+        """A count that the module cannot read when the backend answers FAIL stays as it is."""
+        self.check_count_unreadable_at_the_backend_answer("read-error")
+
+    def test_count_file_without_a_count_at_the_backend_answer(self):
+        """A count file without "count = N" when the backend answers FAIL stays as it is.
+
+        The module took the count as 0 and wrote a new count file with count 1.
+        """
+        self.check_count_unreadable_at_the_backend_answer("no-count")
+
+    @unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+    def test_unreadable_count_after_an_interim_script(self):
+        """A refusal for an unreadable count that "script interim" changes does not replace the count file.
+
+        Without its serial the refusal came back to mavis_recv_out() as a failed authentication. The module could not
+        read the count, and wrote a new count file with count 1. "read-error-once": the read of mavis_recv_out()
+        worked, and the module wrote count 3.
+        """
+        d = self.hook.start_daemon('\tmavis module = tacauth_limit { directory = "%s" blacklist count = 3\n'
+                                   '\t\tscript interim { unset $$SERIAL }\n\t}\n' % self.dir
+                                   + Stub.module(childs=(1, 1)) + BACKEND + PERMIT, name="interim")
+        stub = Stub(d)
+        stub.set(users={"alice": {"password": "pw"}})
+        for case in ("read-error", "read-error-once"):
+            with self.subTest(case=case):
+                for path in self.count_files():
+                    os.unlink(path)
+                for _ in range(2):
+                    with d.connect() as c:
+                        self.assertEqual(c.pap("alice", "wrong").status_name, "FAIL")
+                with open(self.path(), "rb") as f:
+                    st = os.fstat(f.fileno())
+                    with self.unreadable(d, case, self.path()) as c:
+                        r = c.pap("alice", "pw")
+                    self.assertEqual(r.status_name, "FAIL")
+                    self.assertIn("try again later", r.server_msg)
+                    now = os.stat(self.path())
+                    self.assertEqual((now.st_ino, now.st_mtime_ns), (st.st_ino, st.st_mtime_ns))
+                self.assertEqual(self.count(), 2)
+
+    @unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+    def test_unreadable_count_after_a_script_that_removes_the_serial(self):
+        """A refusal for an unreadable count after "script in" removed SERIAL does not count as a failed login.
+
+        The module kept no serial for the refusal. The refusal came back to mavis_recv_out() as a failed
+        authentication, the read worked there, and the count went up.
+        """
+        d1, _ = self.start("first", hook=False)
+        with d1.connect() as c:
+            self.assertEqual(c.pap("alice", "wrong").status_name, "FAIL")
+        # the request goes to no backend: the module refuses it
+        d2 = self.hook.start_daemon('\tmavis module = tacauth_limit { directory = "%s" blacklist count = 2\n'
+                                    '\t\tscript in { unset $$SERIAL }\n\t}\n' % self.dir
+                                    + Stub.module(childs=(1, 1)) + BACKEND + PERMIT, name="script")
+        with self.unreadable(d2, "read-error-once", self.path()) as c:
+            r = c.pap("alice", "pw")
+        self.assertEqual(r.status_name, "FAIL")
+        self.assertIn("try again later", r.server_msg)
+        self.assertEqual(self.count(), 1, "the module counted its refusal")
+
+    @unittest.skipUnless(LINUX, "/proc and prlimit()")
+    def test_missing_count_without_a_free_descriptor(self):
+        """A user without a count file goes to the backend, also without a free descriptor in the worker.
+
+        Without the subdirectory of the count file, the module finds that it is missing and opens no file. In the
+        subdirectory, the open of the count file fails with EMFILE, and the module then finds that the file is missing.
+        """
+        d, stub = self.start("one", hook=False)
+        for case in ("no-subdirectory", "no-file"):
+            with self.subTest(case=case):
+                if case == "no-file":
+                    with d.connect() as c:
+                        self.assertEqual(c.pap("alice", "wrong").status_name, "FAIL")
+                    os.unlink(self.path())
+                before = stub.count()
+                with self.free_descriptors(d, 0) as c:
+                    r = c.pap("alice", "pw")
+                self.assertEqual(r.status_name, "PASS")
+                self.assertEqual([e["user"] for e in stub.requests()[before:]], ["alice"])
+
     @unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
     def test_open_lock_file_that_other_users_can_write_to(self):
         """The module checks the mode of the lock file that it keeps open at each lock, as at the open."""
@@ -9711,7 +9988,7 @@ class TimedOutPasswordChange(DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
                 request = av[b"49"].decode()
@@ -10065,19 +10342,111 @@ class ProfileParserInput(DaemonTestCase):
         self.assertEqual(self.connect(source="127.0.0.6", key="hostkey").pap("alice", "pw").status_name, "PASS")
 
 
-class ProfileParseError(DaemonTestCase):
-    """A backend profile that does not parse: a PAP client gets the default MAVIS_PARSE_ERROR message."""
+PARSE_ERROR_MESSAGE = (r"\AAn error occurred while parsing your user profile\. Please ask your TACACS\+\n"
+                       r"administrator to have a look at the TACACS\+ logs, providing the following\ninformation:\n\n"
+                       r"        Device: 127\.0\.0\.1\n        User:   bob\n"
+                       r"        Date:   \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}\n\Z")
 
-    CONFIG = Stub.module(childs=(1, 1)) + BACKEND + PERMIT
+
+class ProfileParseError(DaemonTestCase):
+    """A backend profile that does not parse: the client gets the default MAVIS_PARSE_ERROR message, the log its first line."""
+
+    CONFIG = Stub.module(childs=(1, 1)) + BACKEND + PERMIT + """
+	password max-attempts = 3
+	log result {
+		destination = "$tmp/result.log"
+		authentication format = "$${user} $${result} $${hint}"
+	}
+	authentication log = result
+"""
+
+    def setUp(self):
+        super().setUp()
+        Stub(self.daemon).set(users={"bob": {"password": "pw", "profile": "{ nonsense }"}})
+
+    def logged(self, offset):
+        log = self.daemon.wait_log("result", " bob ", offset=offset)
+        # after the time stamp
+        self.assertEqual([line.split(" ", 3)[3] for line in log.splitlines()],
+                         ["bob deny failed [%s]" % PARSE_ERROR_FIRST_LINE])
 
     def test_whole_message(self):
-        Stub(self.daemon).set(users={"bob": {"password": "pw", "profile": "{ nonsense }"}})
+        offset = self.daemon.log_end("result")
         r = self.connect().pap("bob", "pw")
         self.assertEqual(r.status_name, "FAIL", r)
-        self.assertRegex(r.server_msg, r"\A\n\nAn error occurred while parsing your user profile\. Please ask your TACACS\+\n"
-                         r"administrator to have a look at the TACACS\+ logs, providing the following\ninformation:\n\n"
-                         r"        Device: 127\.0\.0\.1\n        User:   bob\n"
-                         r"        Date:   \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}\n\Z")
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+        self.logged(offset)
+
+    def test_ascii_login(self):
+        """The interactive login gets the message at once, not "Password incorrect." and a new password prompt."""
+        offset = self.daemon.log_end("result")
+        r = self.connect().ascii_login("bob", ["pw", "pw", "pw"])
+        self.assertEqual(r.statuses, ["GETPASS", "FAIL"], r)
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+        self.logged(offset)
+
+
+class ProfileParseErrorAfterInfo(DaemonTestCase):
+    """With prefetch, the INFO or the AUTH answer does not parse: the client gets MAVIS_PARSE_ERROR."""
+
+    CONFIG = Stub.module(childs=(1, 1)) + """
+	user backend = mavis
+	login backend = mavis prefetch chpass chalresp
+	pap backend = mavis prefetch
+	pap password mapping = login
+	password max-attempts = 3
+	password expiry warning = 86400
+""" + PERMIT
+
+    def ascii_login(self, passwords, stub, change):
+        """An ASCII login of bob; change(stub) runs before the last password."""
+        s = self.connect().session()
+        r = s.start(user="bob", authen_type=tacacs.AUTHEN_TYPE_ASCII)
+        for password in passwords[:-1]:
+            self.assertEqual(r.status_name, "GETPASS", r)
+            r = s.cont(password)
+        self.assertEqual(r.status_name, "GETPASS", r)
+        change(stub)
+        r = s.cont(passwords[-1])
+        self.assertEqual(r.status_name, "FAIL", r)
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+
+    def test_info_answer(self):
+        """The login ends before the password prompt, also before the password change dialog."""
+        stub = Stub(self.daemon)
+        stub.set(users={"bob": {"password": "pw", "profile": "{ nonsense }"}})
+        before = len(stub.requests())
+        r = self.connect().ascii_login("bob", ["", "pw"], data=["pw", "new", "new"])
+        self.assertEqual(r.statuses, ["FAIL"], r)
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+        self.assertEqual([(e["type"], e["result"]) for e in stub.requests()[before:]], [("INFO", "ACK")])
+
+    def test_password_expiry_of_the_info_answer(self):
+        """The password expiry message of the INFO answer does not replace the message."""
+        stub = Stub(self.daemon)
+        user = {"password": "pw", "expiry": int(time.time()) + 3600, "non_ack": {"member": '"ops",'}}
+        stub.set(users={"bob": user})
+        r = self.connect().pap("bob", "wrong")
+        self.assertEqual(r.status_name, "FAIL", r)
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+        self.ascii_login(["wrong"], stub, lambda s: None)
+
+    def test_same_wrong_password_again(self):
+        """The check of a repeated wrong password does not replace the message with "Password incorrect."."""
+        stub = Stub(self.daemon)
+        stub.set(users={"bob": {"password": "pw"}})
+        self.ascii_login(["wrong", "wrong"], stub, lambda s: s.set(users={"bob": {"password": "pw", "non_ack": {"member": '"ops",'}}}))
+
+    def test_challenge_answer(self):
+        """A CHAL answer that does not parse ends the login: no AUTH, and no password change after it."""
+        stub = Stub(self.daemon)
+        stub.set(users={"bob": {"password": "pw", "challenge": "otp 1", "mustchange": True, "non_ack": {"member": '"ops",'}}},
+                 result={"bob:CHAL": "NAK"})
+        before = len(stub.requests())
+        r = self.connect().ascii_login("bob", ["pw", "pw"], data=["new", "new"])
+        self.assertEqual(r.statuses, ["FAIL"], r)
+        self.assertRegex(r.server_msg, PARSE_ERROR_MESSAGE)
+        self.assertEqual([(e["type"], e["result"]) for e in stub.requests()[before:]], [("INFO", "ACK"), ("CHAL", "NAK")])
 
 
 # COND_DEPTH_MAX in mavis/mavis.h: the condition parsers recurse at most this many levels
@@ -10185,6 +10554,9 @@ class ScriptConditionParser(DaemonTestCase):
 # NEST_DEPTH_MAX in mavis/mavis.h: script blocks (and nets of tac_plus-ng) nest at most this many levels
 NEST_DEPTH_MAX = 4096
 
+# (conditions in a list, place of the one that matches): at the edges of the room of a list as it grows
+LIST_PLACES = [(n, place) for n in (8, 9, 16, 17, 33, 1000) for place in sorted({0, 7, 8, n // 2, n - 1}) if place < n]
+
 # a script with n levels of blocks or if/else statements; "if (...) { }" is two levels
 NESTED_SCRIPTS = {
     "blocks": lambda n: "{ " * n + "set priv-lvl = 15 permit" + " }" * n,
@@ -10253,6 +10625,29 @@ class ScriptNesting(DaemonTestCase):
                 self.assertEqual(self.author("{ profile { script { %s } } }" % script), ("PASS_ADD", ["priv-lvl=15"]))
                 self.assertEqual(self.daemon.workers(), workers)
 
+    def test_many_backend_conditions(self):
+        """Conditions take CPU time in proportion to their number, below the budget of the connection.
+
+        Before, each condition in brackets freed a node with mem_free(), and each list of more than 8 conditions grew
+        with mem_realloc(). Each of them searched all the memory of the profile: 100000 conditions in brackets took
+        about 30 s of CPU time in a gcc build, 40000 lists of 9 conditions about 10 s.
+        """
+        nine = "(" + " || ".join(["user == u%d"] * 9) + ")"
+        for condition, n in (("(user == u%d)", 100000), ("(user == u%d && user == x)", 100000), ("!(user != u%d)", 100000),
+                             (nine, 40000)):
+            with self.subTest(condition=condition):
+                script = "".join(("if %s deny " % condition) % ((i,) * condition.count("%d")) for i in range(n))
+                profile = "{ profile { script { %s set priv-lvl = 15 permit } } }" % script
+                self.assertEqual(self.author(profile), ("PASS_ADD", ["priv-lvl=15"]))
+
+    def test_long_backend_condition_list(self):
+        """Each condition of a long list stays in it as the list grows: a match at each place of the list counts."""
+        for n, place in LIST_PLACES:
+            with self.subTest(conditions=n, place=place):
+                condition = " || ".join("user == bob" if i == place else "user == u%d" % i for i in range(n))
+                profile = "{ profile { script { if (%s) { set priv-lvl = 15 permit } deny } } }" % condition
+                self.assertEqual(self.author(profile), ("PASS_ADD", ["priv-lvl=15"]))
+
     def test_nested_backend_nets(self):
         """At the limit, the nets work; one level more and 300000 levels make the profile invalid.
 
@@ -10285,6 +10680,114 @@ class ScriptNesting(DaemonTestCase):
                 else:
                     self.assertEqual(code, 78, out[-2000:])
                     self.assertIn("Nets nested too deeply." if name == "net" else "Script blocks nested too deeply.", out)
+
+
+# a module script with n levels of blocks or if/else statements, as NESTED_SCRIPTS
+NESTED_MODULE_SCRIPTS = {
+    "blocks": lambda n: "{ " * n + "set $$CUSTOM_0 = deep" + " }" * n,
+    "if": lambda n: "if ($$USER == alice) " * n + "set $$CUSTOM_0 = deep",
+    "if with block": lambda n: ("if ($$USER == alice) { " * (n // 2) + "{ " * (n % 2) + "set $$CUSTOM_0 = deep"
+                                + " }" * (n % 2) + " }" * (n // 2)),
+    "else": lambda n: "if ($$USER == bob) skip else " * n + "set $$CUSTOM_0 = deep",
+}
+
+
+@unittest.skipUnless(LINUX, "processes are found through /proc")
+class ModuleScriptLists(DaemonTestCase):
+    """The parser of a module script reads lists of statements in a loop, and blocks nest at most NEST_DEPTH_MAX levels.
+
+    Before, mavis_script_parse_r() called itself once for each statement and each level: 200000 statements or
+    300000 levels stopped "tac_plus-ng -P" (SIGSEGV). After a block, it set the next statement of the first statement
+    of the block, so the other statements of the block were lost. After an empty block, it stopped (SIGSEGV).
+    """
+
+    CONFIG = None
+
+    def parse(self, script):
+        body = Stub.module(script="\t\tscript in { %s }" % script) + BACKEND + PERMIT
+        return parse_only(self.scratch_file("module.cfg", config.render(body=body)))
+
+    def custom(self, script, user="alice"):
+        """The CUSTOM_0 to CUSTOM_3 that the stub gets after the script in, for a PAP login."""
+        d = self.start_daemon(Stub.module(childs=(1, 1), script="\t\tscript in { %s }" % script) + BACKEND + PERMIT)
+        stub = Stub(d)
+        stub.set(users={user: {"password": "pw"}})
+        with cpu_bound_connection(d) as c:
+            self.assertEqual(c.pap(user, "pw").status_name, "PASS")
+        return stub.requests(type="AUTH")[-1]["custom"]
+
+    def test_nested_script(self):
+        """At the limit, the script parses; one level more and 300000 levels are a parse error."""
+        for name, script in NESTED_MODULE_SCRIPTS.items():
+            for n in (NEST_DEPTH_MAX, NEST_DEPTH_MAX + 1, 300000):
+                with self.subTest(name=name, levels=n):
+                    code, out = self.parse(script(n))
+                    if n <= NEST_DEPTH_MAX:
+                        self.assertEqual(code, 0, out[-2000:])
+                    else:
+                        self.assertEqual(code, 78, out[-2000:])
+                        self.assertIn("Script blocks nested too deeply.", out)
+
+    def test_long_script_and_empty_blocks_parse(self):
+        for script in ("set $$CUSTOM_0 = x " * 200000, "{ } set $$CUSTOM_0 = x", "{ { } } { } set $$CUSTOM_0 = x",
+                       "if ($$USER == alice) { } else { } set $$CUSTOM_0 = x", "{ }"):
+            with self.subTest(script=script[:40]):
+                code, out = self.parse(script)
+                self.assertEqual(code, 0, out[-2000:])
+
+    def test_statements_after_a_block_run(self):
+        script = "{ set $$CUSTOM_0 = a set $$CUSTOM_1 = b } set $$CUSTOM_2 = c { { set $$CUSTOM_3 = d } }"
+        self.assertEqual(self.custom(script), ["a", "b", "c", "d"])
+
+    def test_statements_after_an_empty_block_run(self):
+        self.assertEqual(self.custom("{ } set $$CUSTOM_0 = a { { } } set $$CUSTOM_1 = b"), ["a", "b", None, None])
+
+    def test_statements_in_the_script_out_after_a_block_run(self):
+        """The stub refuses the login; the script out sets the message that the client gets."""
+        script = "\t\tscript out { { set $$USER_RESPONSE = one set $$USER_RESPONSE = two } eval $$USER == x }"
+        d = self.start_daemon(Stub.module(childs=(1, 1), script=script) + BACKEND + PERMIT)
+        Stub(d).set(users={"alice": {"password": "pw"}}, result={"*": "NAK"}, message="stub")
+        with d.connect() as c:
+            r = c.pap("alice", "pw")
+        self.assertEqual((r.status_name, r.server_msg.strip()), ("FAIL", "two"), r)
+
+    @with_syslog
+    def test_long_script_runs_and_is_freed(self, log):
+        """600000 statements run at a login, and the worker frees them when it exits."""
+        # "retire limit = 1": the worker exits when its first user ends; a long "cleanup interval" keeps it until then
+        script = "\t\tscript in { %s }" % ("set $$CUSTOM_0 = x " * 599999 + "set $$CUSTOM_1 = last")
+        top = "\tcleanup interval = 60\n\tretire limit = 1\n"
+        d = self.start_daemon(top + Stub.module(childs=(1, 1), script=script) + BACKEND + PERMIT)
+        stub = Stub(d)
+        stub.set(users={"alice": {"password": "pw"}})
+        with cpu_bound_connection(d) as c:
+            self.assertEqual(c.pap("alice", "pw").status_name, "PASS")
+            ((worker, start),) = d.workers().items()
+            d.baseline.forget(worker)
+            d.baseline.forget_mavis_children()
+        # the hang probe of the cleanup starts a new worker, which reads the file again: without the long script, it is fast
+        d.body = top + Stub.module(childs=(1, 1)) + BACKEND + PERMIT
+        d.write_config()
+        self.assertEqual(stub.requests(type="AUTH")[-1]["custom"], ["x", "last", None, None])
+        # the SIGSEGV handler of the worker cannot run when the stack is full: only spawnd sees the signal
+        end = b"child (pid %d) terminated " % worker
+        deadline = time.monotonic() + 30
+        while not any(end in m for m in log.messages) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertIn(end + b"normally", b"".join(m for m in log.messages if end in m))
+
+    def test_long_condition_list(self):
+        """Each condition of a long list stays in it as the list grows: a match at each place of the list counts."""
+        for n, place in LIST_PLACES:
+            with self.subTest(conditions=n, place=place):
+                condition = " || ".join("$$USER == alice" if i == place else "$$USER == u%d" % i for i in range(n))
+                self.assertEqual(self.custom("if (%s) set $$CUSTOM_0 = found" % condition)[0], "found")
+
+    def test_deepest_condition_in_the_deepest_block(self):
+        """The limits of blocks and of conditions together fit on the stack."""
+        condition = "! " * COND_DEPTH_MAX + "$$USER == alice"
+        script = "if ($$USER == alice) " * (NEST_DEPTH_MAX - 1) + "if %s set $$CUSTOM_0 = deep" % condition
+        self.assertEqual(self.custom(script)[0], "deep")
 
 
 @unittest.skipUnless(LINUX, "processes are found through /proc")
@@ -10329,7 +10832,7 @@ class ModuleScriptAtExit(DaemonTestCase):
         with mock.patch.dict(os.environ, {"ASAN_OPTIONS": "detect_leaks=1:fast_unwind_on_malloc=0"}):
             d, worker = self.retire(check=False)
         report = ""
-        for path in glob.glob(os.path.join(d.tmp, "*san.%d" % worker)):
+        for path in glob.glob(os.path.join(glob.escape(d.tmp), "*san.%d" % worker)):
             with open(path) as f:
                 report += f.read()
         # the configuration pools always leak: a complete, symbolized report has them
@@ -10530,7 +11033,7 @@ class ChapBackend(DaemonTestCase):
         """START data of the id and a 15-byte or 16-byte response: no challenge, no MAVIS query."""
         for length in (16, 17):
             with self.subTest(length=length):
-                offset = self.daemon.log_size("authentication")
+                offset = self.daemon.log_end("authentication")
                 r = self.connect().session().start(user="alice", data=bytes(length), authen_type=tacacs.AUTHEN_TYPE_CHAP,
                                                    service=tacacs.AUTHEN_SVC_PPP, version=tacacs.VERSION_ONE)
                 self.assertEqual(r.status_name, "FAIL")
@@ -10770,7 +11273,7 @@ def worker_leaks(test, d, worker):
         time.sleep(0.1)
     test.assertFalse(daemon_alive(pid, start), "worker %d did not exit" % pid)
     report = ""
-    for path in glob.glob(os.path.join(d.tmp, "*san.%d" % pid)):
+    for path in glob.glob(os.path.join(glob.escape(d.tmp), "*san.%d" % pid)):
         with open(path) as f:
             report += f.read()
     # the configuration pools always leak: a complete, symbolized report has them
@@ -10929,17 +11432,48 @@ class MavisAnswerFreed(DaemonTestCase):
     def test_invalid_script_conditions_free_their_parser(self):
         """A parse error in a backend condition frees the condition parser before the profile is refused."""
         # at the parse error, the expansion of the alias in the condition parser has a token left
-        d = self.start("\talias badcond { nonsense more }\n")
+        d = self.start("\talias badcond { nonsense more }\n\talias bracecond { { permit } }\n", debug=DEBUG_MAVIS)
         stub = Stub(d)
         worker = self.worker(d)
-        # the long string fails before the condition parser exists
-        for condition in ("nonsense", 'include = "/nonexistent"', "badcond", 'user == "%s"' % ("x" * 41000)):
-            stub.set(users={"bob": {"password": "pw", "profile": "{ profile { script { if (%s) { permit } permit } } }" % condition}})
-            with self.subTest(condition=condition[:20]), d.connect() as c:
+        # the long string fails before the condition parser exists; bracecond fails in the condition text with a token left
+        profiles = ["{ profile { script { if (%s) { permit } permit } } }" % condition
+                    for condition in ("nonsense", 'include = "/nonexistent"', "badcond", "bracecond", 'user == "%s"' % ("x" * 41000))]
+        # the error comes with the token after the ")", before the condition parser exists
+        profiles.append('{ profile { script { if (user == bob) include = "/nonexistent" permit } } }')
+        for profile in profiles:
+            stub.set(users={"bob": {"password": "pw", "profile": profile}})
+            with self.subTest(profile=profile[:40]), d.connect() as c:
                 self.assertEqual(c.author("bob", ["service=shell", "cmd="]).status_name, "FAIL")
+        # each profile came, and the parser read it
+        self.assertEqual([e["result"] for e in stub.requests(type="INFO")], ["ACK"] * len(profiles))
+        with open(d.stderr_path, errors="replace") as f:
+            log = f.read()
+        for text in ("Got '{' -- did you omit a ')' somewhere?", "'include' is not available in text from a backend"):
+            self.assertIn(text, log)
         blocks = self.leak_reports(d, worker)
         self.assertEqual([b for b in blocks if " in sym_normalize_cond_start " in b], [])
         self.assertEqual([b for b in blocks if " in sym_get " in b and " in tac_script_cond_parse_r " in b], [])
+
+    @needs_loopback_net
+    def test_invalid_host_script_conditions_free_their_parser(self):
+        """As above, for the script of a host profile: the alias expansion has a token left at the parse error."""
+        d = self.start("""
+	alias bracecond { { permit } }
+	device mavis6 {
+		address = 127.0.0.6
+		mavis backend = yes
+	}
+""", debug=DEBUG_MAVIS)
+        stub = Stub(d)
+        stub.set(hosts={"127.0.0.6": "{ key = hostkey script { if (bracecond) permit } }"})
+        worker = self.worker(d)
+        for _ in range(2):
+            self.assertRejected(daemon=d, source="127.0.0.6", key="hostkey", msg="the daemon accepted the host")
+        # the profile came, and the parser read it
+        self.assertEqual([e["result"] for e in stub.requests(type="HOST")], ["ACK", "ACK"])
+        with open(d.stderr_path, errors="replace") as f:
+            self.assertIn("Got '{' -- did you omit a ')' somewhere?", f.read())
+        self.assertEqual([b for b in self.leak_reports(d, worker) if " in sym_normalize_cond_start " in b], [])
 
     @needs_loopback_net
     def test_host_banners_are_freed_with_the_host(self):
@@ -11100,17 +11634,13 @@ class Children(DaemonTestCase):
         stub.set(users={"alice": {"password": "pw"}}, **state)
         return d, stub
 
-    def forget_children(self, d):
-        """The test killed MAVIS children on purpose: take the process set anew, keep the rest of the checks."""
-        d.baseline = detect.Baseline(d, since=d.baseline)
-
     def test_child_exits_on_the_second_request(self):
         """The request a dying child took is sent to a new child."""
         d, stub = self.daemon_and_stub(exit=2)
         for _ in range(3):
             with d.connect() as c:
                 self.assertEqual(c.pap("alice", "pw").status_name, "PASS")
-        self.forget_children(d)
+        d.baseline.forget_mavis_children()     # the children exit on purpose
         children = [(e["n"], e["result"]) for e in stub.requests()]
         self.assertEqual(children, [(1, "ACK"), (2, "exit"), (1, "ACK"), (2, "exit"), (1, "ACK")])
         self.assertEqual(len({e["pid"] for e in stub.requests()}), 3)
@@ -11137,7 +11667,7 @@ class Children(DaemonTestCase):
         while daemon_alive(child) and time.monotonic() < deadline:
             time.sleep(0.05)
         self.assertFalse(daemon_alive(child), "the child didn't quit")
-        self.forget_children(d)
+        d.baseline.forget_mavis_children()     # the children exit on purpose
         before = cpu_seconds(worker)
         time.sleep(2)
         self.assertLess(cpu_seconds(worker) - before, 0.5)

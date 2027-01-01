@@ -54,6 +54,7 @@
 #include <sys/types.h>
 #include <inttypes.h>
 #include "rbtree.h"
+#include "misc/memops.h"
 #endif
 
 /** Node colour black */
@@ -677,7 +678,7 @@ rbnode_type *rbnode_alloc(void)
 {
 	if (!nextfree || !nextfree->right) {
 		#define N 511
-		rbnode_type *arr = calloc(N + 1, sizeof(rbnode_type));
+		rbnode_type *arr = Xcalloc(N + 1, sizeof(rbnode_type));
 		for (int i = 0; i < N; i++)
 			arr[i].right = &arr[i + 1];
 		if (nextfree)

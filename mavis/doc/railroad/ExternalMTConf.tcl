@@ -10,6 +10,9 @@ set all_graphs {
       {toploop
         {or
           {line
+            'timeout '= seconds
+          }
+          {line
             'setenv name '= value
           }
           {line

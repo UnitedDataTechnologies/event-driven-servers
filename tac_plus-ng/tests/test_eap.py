@@ -34,7 +34,6 @@ EAP-Message splitting at 253 bytes, State extraction, and the EAP-TLS and
 EAP-TTLS flags (with the EAP-TTLS Version in the flags' low bits).
 """
 
-import ctypes
 import hashlib
 import os
 import pathlib
@@ -52,12 +51,11 @@ import threading
 import tempfile
 import time
 import unittest
-from unittest import mock
 
-from tactest import (LINUX, SOURCE, DaemonTestCase, Stub, Syslog, features, needs_loopback_net, needs_syslog, radius, sample,
-                     syslog_outside, tls)
-from tactest.daemon import parse_only, scratch_dir
-from test_authen import build_failing_mem_alloc
+from tactest import (LINUX, SOURCE, DaemonTestCase, Stub, Syslog, features, needs_loopback_net, needs_syslog, needs_udp_diag,
+                     radius, sample, syslog_outside, tls)
+from tactest.daemon import parse_only, scratch_dir, udp_sockets
+from tactest.failing_alloc import FailingAlloc
 from test_mavis import Stub2
 from test_report_escape import Terminal
 
@@ -1314,6 +1312,19 @@ def assert_reply_message_authenticator(reply, expected: object = True):
             % (reply.code_name, verdict, expected))
 
 
+def client_hello(peer):
+    """The first TLS flight (the ClientHello) of an EapTlsPeer."""
+    try:
+        peer.sslobj.do_handshake()
+    except ssl.SSLWantReadError:
+        hello = peer.outgoing.read()
+    else:
+        raise AssertionError("handshake completed without a client flight")
+    if not hello:
+        raise AssertionError("no ClientHello produced")
+    return hello
+
+
 class EapTlsPeer:
     """An EAP-TLS peer over ssl.SSLObject and memory BIOs (TLS 1.2 only).
 
@@ -1343,9 +1354,7 @@ class EapTlsPeer:
         self.outgoing = ssl.MemoryBIO()
         if versions is None:
             versions = (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2)
-        self.ctx = ca.context(cert=cert, minimum=versions[0], maximum=versions[1])
-        if ciphers:
-            self.ctx.set_ciphers(ciphers)
+        self.ctx = ca.context(cert=cert, minimum=versions[0], maximum=versions[1], ciphers=ciphers)
         self.message_authenticator = message_authenticator
         self.sslobj = self.ctx.wrap_bio(self.incoming, self.outgoing,
                                         server_hostname=server_hostname)
@@ -2762,7 +2771,7 @@ class EapFullOutputQueue(EapTlsTestCase):
                 c.send_raw(data * 100)
             except (BrokenPipeError, ConnectionResetError):
                 closed = True
-            except socket.timeout:
+            except TimeoutError:
                 break
 
         # The client reads no reply before the report line: a reply read
@@ -2779,7 +2788,7 @@ class EapFullOutputQueue(EapTlsTestCase):
                         break
             except ConnectionResetError:
                 closed = True
-            except socket.timeout:
+            except TimeoutError:
                 pass
         self.assertTrue(closed, "the daemon kept the connection open after a full output queue")
 
@@ -3880,6 +3889,68 @@ class EapWorkerRetirement(EapTlsTestCase):
         self.assert_access_accept_with_mppe_keys(peer)
 
 
+@unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+@needs_loopback_net
+@needs_udp_diag
+@needs_crypto
+class EapHoldAfterMayClose(EapTlsTestCase):
+    """"single-connection may-close = yes" ended a UDP context after its replies also while an EAP hold kept it open.
+
+    cleanup_session() marked the context to end when a reply waited for the socket. An EAP conversation that started
+    on the context before that reply went out set the hold, but tac_write() ended the context after the replies, and
+    the next EAP message found no state. The hook keeps both replies in the queue of the worker until the worker has
+    read the EAP message.
+    """
+
+    CONFIG = None
+
+    def test_conversation_goes_on(self):
+        from test_radius_udp_queue import SpawndHook
+        hook = SpawndHook(self)
+        server = self.server_certificate()
+        policy = eap_policy(users=EAP_USERS, device="\t\tsingle-connection may-close = yes\n")
+        d = hook.start_daemon(policy % (server[0], server[1], self.ca.cert), udp=True)
+        c = self.radius("radsecret", daemon=d)
+        peer = EapTlsPeer(c, self.ca, "cert-user", cert=self.client_cert)
+        hook.arm("full-write-udp")
+        pap = radius.Packet(radius.ACCESS_REQUEST, identifier=1)
+        pap.attributes = [(radius.USER_NAME, b"nobody"),
+                          (radius.USER_PASSWORD, radius.encrypt_password("x", c.secret, pap.authenticator))]
+        c.send_raw(pap.encode(c.secret, message_authenticator=True))
+        deadline = time.monotonic() + 5
+        while not os.path.exists(hook.path("full-written-udp")):
+            self.assertLess(time.monotonic(), deadline, "no reply to the PAP request")
+            time.sleep(0.02)
+        identity = radius.Packet(radius.ACCESS_REQUEST, identifier=2, attributes=[
+            (radius.USER_NAME, b"cert-user"),
+            *radius.eap_attributes(radius.eap_packet(radius.EAP_RESPONSE, 1, radius.EAP_TYPE_IDENTITY, b"cert-user"))])
+        c.send_raw(identity.encode(c.secret, message_authenticator=True))
+        local = c.sock.getsockname()
+
+        def context_queues():
+            """The receive queues of the connected sockets of the worker for this client: one while the context lives."""
+            return [queue for remote, queue in udp_sockets(d.address, d.udp_port) if remote and remote[1] == local[1]]
+
+        deadline = time.monotonic() + 5
+        while any(context_queues()):
+            self.assertLess(time.monotonic(), deadline, "the worker does not read the EAP message")
+            time.sleep(0.02)
+        time.sleep(0.2)     # the worker answers the EAP message in the same call as its read
+        os.unlink(hook.path("full-write-udp"))
+        got = {}
+        for _ in range(2):
+            reply = radius.Packet.decode(c.recv_raw())
+            got[reply.identifier] = reply
+        self.assertEqual(got[1].code_name, "Access-Reject")
+        time.sleep(0.2)     # tac_write() ends the context, if it does, right after the last reply
+        self.assertEqual(context_queues(), [0], "the context of the EAP conversation ended")
+        peer.state = (got[2].get(radius.STATE) or [None])[0]
+        peer.expect_start(got[2])
+        ack_identifier = peer.handshake_after_start()
+        reply = peer.send_eap(radius.eap_tls_ack(ack_identifier))
+        peer.expect_success(reply, ack_identifier)
+
+
 @unittest.skipUnless(LINUX, "workers through /proc")
 @needs_crypto
 class EapAcrossTheEndOfTheContexts(EapTlsTestCase):
@@ -4565,6 +4636,42 @@ class EapTlsPeerAuthFailureReason(EapTlsTestCase):
                       line)
 
 
+class EapTlsSecurityLevel(EapTlsTestCase):
+    """SSL_CTX_set_security_level(ctx, 2) in eap_ssl_init(): no SHA-1 signature, 112 bits for the client key."""
+
+    CONFIG = None
+
+    def assert_verify_reason(self, cert, reason):
+        """The daemon runs with level 0 as the OpenSSL default, so only eap_ssl_init() sets level 2."""
+        server = self.server_certificate()
+        d = self.start_daemon(EAP_REPORT_POLICY % (server[0], server[1], self.ca.cert), udp=True,
+                              env={"OPENSSL_CONF": self.scratch_file("openssl.cnf", tls.SECLEVEL_0_CNF)})
+        peer = EapTlsPeer(self.radius("radsecret", daemon=d), self.ca, "cert-user", cert=cert, ciphers=tls.SECLEVEL_0)
+        identifier, alert = peer.handshake_until_alert()
+        self.assertEqual(alert[0], 21, "expected a TLS alert record, got %r" % alert)
+        log = self.wait_log("report", "EAP-TLS handshake failed", daemon=d)
+        line = [x for x in log.splitlines() if "EAP-TLS handshake failed" in x][0]
+        self.assertIn("(client certificate verification: %s)" % reason, line)
+
+    def test_sha1_signed_client_certificate(self):
+        self.assert_verify_reason(tls.issue_sha1(self.ca, "sha1", "/CN=cert-user"), "68: CA signature digest algorithm too weak")
+
+    def test_client_key_below_security_level_2(self):
+        self.assert_verify_reason(self.ca.issue("rsa1024", "/CN=cert-user", rsa_bits=1024), "66: EE certificate key too weak")
+
+
+class EapTlsCipherListSecurityLevel(EapTlsTestCase):
+    """"@SECLEVEL" in tls ciphers comes after the level of eap_ssl_init(), so it can also lower the level."""
+
+    POLICY = '\ttls ciphers = "%s"\n' % tls.SECLEVEL_0 + EAP_POLICY
+
+    def test_sha1_signed_client_certificate(self):
+        cert = tls.issue_sha1(self.ca, "sha1", "/CN=cert-user")
+        peer = EapTlsPeer(self.radius("radsecret"), self.ca, "cert-user", cert=cert, ciphers=tls.SECLEVEL_0)
+        peer.handshake()
+        self.assertEqual(peer.sslobj.version(), "TLSv1.2")
+
+
 EAP_REJECT_LOG_POLICY = """
 \tlog rejectlog {
 \t\tdestination = "$tmp/eapreject.log"
@@ -4705,30 +4812,17 @@ class EapTlsRejectAccessLog(_EapTlsRejectLogCase):
         self.assert_session_kept()
 
 
-class _TlsStr(ctypes.Structure):
-    _fields_ = [("txt", ctypes.c_char_p), ("len", ctypes.c_size_t)]
-
-
-# sizeof(struct tls_data) (headers.h): 15 str_t, the SAN array and its count, the fingerprint list
-TLS_DATA_SIZE = 15 * ctypes.sizeof(_TlsStr) + 2 * ctypes.sizeof(ctypes.c_void_p) + ctypes.sizeof(ctypes.c_size_t)
-
-
-@unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
 class EapTlsRejectWithoutMemory(_EapTlsRejectLogCase):
-    """eap_tls_fail() gets no memory for the session tls_data: the entry has no verify values."""
+    """eap_tls_fail() gets no memory for the session tls_data: the worker exits with EX_OSERR, a new worker serves the next login."""
 
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="tactest-eap-mem-alloc-")
+        cls.alloc = FailingAlloc("calloc", tls.TLS_DATA_SIZE)
         try:
-            env = build_failing_mem_alloc(cls.tmp, size=TLS_DATA_SIZE, arm=True)
-            if not env:
-                raise unittest.SkipTest("no C compiler for the LD_PRELOAD wrapper")
-            cls.arm, cls.count = env["FAIL_MEM_ALLOC_ARM"], env["FAIL_MEM_ALLOC_COUNT"]
-            with mock.patch.dict(os.environ, env):
+            with cls.alloc.environ():
                 super().setUpClass()
         except BaseException:
-            shutil.rmtree(cls.tmp, True)
+            cls.alloc.remove()
             raise
 
     @classmethod
@@ -4736,20 +4830,21 @@ class EapTlsRejectWithoutMemory(_EapTlsRejectLogCase):
         try:
             super().tearDownClass()
         finally:
-            shutil.rmtree(cls.tmp, True)
+            cls.alloc.remove()
 
-    def test_other_ca_logs_one_entry_without_the_verify_values(self):
+    def test_other_ca_ends_the_worker(self):
         other_ca = tls.CA(self.__class__.__name__ + "-other-ca")
         self.addCleanup(other_ca.remove)
-        c = _UserNameClient(self.radius("radsecret"), "cert-user")
+        c = _UserNameClient(self.radius("radsecret", timeout=2.0), "cert-user")
         peer = EapTlsPeer(c, self.ca, "cert-user", cert=other_ca.issue("intruder", "/CN=cert-user"))
-        open(self.arm, "w").close()
-        identifier, alert = peer.handshake_until_alert()
-        failed = "nas-%d" % c.sent    # the request that got the alert
-        self.assertEqual(alert[0], 21, "expected a TLS alert record, got %r" % alert)
-        self.assertEqual(peer.send_eap(radius.eap_tls_ack(identifier)).code_name, "Access-Reject")
-        self.assertEqual(self.entries(c), ["user=%s hint=failed [TLS handshake] verify= code=" % failed])
-        self.assertEqual(os.path.getsize(self.count), 1, "the wrapper did not fail the allocation of the tls_data")
+        self.alloc.arm()
+        with self.assertRaises(TimeoutError):   # the worker ends before it sends the alert
+            peer.handshake_until_alert()
+        pid = self.alloc.failed()
+        self.baseline.forget(pid)
+        self.assertEqual(self.alloc.exit_code(pid), os.EX_OSERR)
+        self.assertEqual(self.entries(c), [])
+        self.assertNotIn(pid, self.daemon.workers())
 
 
 EAP_REJECT_REWRITE_POLICY = """
@@ -4917,16 +5012,6 @@ class EapFailureEndsConversation(EapTlsTestCase):
     handshake and the final ACK got Access-Accept.
     """
 
-    def client_hello(self, peer):
-        try:
-            peer.sslobj.do_handshake()
-        except ssl.SSLWantReadError:
-            hello = peer.outgoing.read()
-        else:
-            raise AssertionError("handshake completed without a client flight")
-        self.assertTrue(hello, "no ClientHello produced")
-        return hello
-
     def test_client_hello_after_failure_gets_failure(self):
         c = self.radius("radsecret")
         peer = EapTlsPeer(c, self.ca, "cert-user", cert=self.client_cert)
@@ -4942,7 +5027,7 @@ class EapFailureEndsConversation(EapTlsTestCase):
         self.assertEqual(struct.unpack("!BBH", radius.eap_from_reply(reply)),
                          (radius.EAP_FAILURE, identifier, 4))
 
-        hello = self.client_hello(peer)
+        hello = client_hello(peer)
         reply = peer.send_eap_state(radius.eap_tls_packet(radius.EAP_RESPONSE,
                                                           identifier, 0, hello), state)
         self.assertEqual(reply.code_name, "Access-Reject", reply)
@@ -8218,6 +8303,38 @@ class EapTlsClientLogVariables(EapTlsTestCase):
             self.assertIn("cn=cert-user verify= code=", f.read())
 
 
+# each tls.client.* condition that holds adds Cisco-AVPair "tactest-<name>"
+EAP_CLIENT_CONDITIONS = [
+    ("cn", "tls.client.cn == cert-user"), ("cn-re", "tls.client.cn =~ /^cert-/"), ("cn-posix", 'tls.client.cn =~ "^cert-"'),
+    ("cn-other", "tls.client.cn == other-user"),
+    ("subject", 'tls.client.cert.subject == "/CN=cert-user"'), ("subject-re", "tls.client.cert.subject =~ /CN=cert-user$$/"),
+    ("issuer", 'tls.client.cert.issuer == "/O=tactest/CN=tactest root"'), ("issuer-re", "tls.client.cert.issuer =~ /tactest root$$/"),
+]
+EAP_CLIENT_CONDITION_POLICY = eap_policy(users="""
+\tprofile eap-client-conditions {
+\t\tscript {
+%s\t\t\tpermit
+\t\t}
+\t}
+\tuser cert-user {
+\t\tprofile = eap-client-conditions
+\t}
+""" % "".join('\t\t\tif (%s) set radius[Cisco:Cisco-AVPair] = "tactest-%s"\n' % (c, n) for n, c in EAP_CLIENT_CONDITIONS))
+
+
+class EapTlsClientConditions(EapTlsTestCase):
+    """tls.client.cn, tls.client.cert.subject and tls.client.cert.issuer conditions read the EAP session certificate."""
+
+    POLICY = EAP_CLIENT_CONDITION_POLICY
+
+    def test_client_conditions(self):
+        peer = EapTlsPeer(self.radius("radsecret"), self.ca, "cert-user", cert=self.client_cert)
+        peer.handshake()
+        self.assertEqual(peer.last_reply.code_name, "Access-Accept")
+        self.assertEqual(sorted(cisco_avpairs(peer.last_reply)),
+                         sorted(b"tactest-" + n.encode() for n, _ in EAP_CLIENT_CONDITIONS if n != "cn-other"))
+
+
 EAP_CRL_POLICY = ("\tradius.access log = authentication\n" + Stub.module(childs=(1, 1)) + eap_policy(users=EAP_USERS)
                   + "\tcrl backend = mavis\n")
 
@@ -8521,12 +8638,18 @@ def crl_perl_missing():
     return None
 
 
-def revoke(case, cert):
-    """Mark cert as revoked: an empty file <basedir>/<AKI>/<serial>, as "mavis_tacplus-ng_crl.pl --update" makes it."""
+def crl_names(cert):
+    """(AKI, serial) of cert in lower-case hex: the names of its <basedir>/<AKI>/<serial> file."""
     out = subprocess.run(["openssl", "x509", "-in", cert[0], "-noout", "-serial", "-ext", "authorityKeyIdentifier"],
                          capture_output=True, text=True, check=True).stdout
     serial = re.search(r"^serial=([0-9A-F]+)$", out, re.M).group(1).lower()
     aki = re.search(r"^\s+(?:keyid:)?([0-9A-F:]+)$", out, re.M).group(1).replace(":", "").lower()
+    return aki, serial
+
+
+def revoke(case, cert):
+    """Mark cert as revoked: an empty file <basedir>/<AKI>/<serial>, as "mavis_tacplus-ng_crl.pl --update" makes it."""
+    aki, serial = crl_names(cert)
     os.makedirs(os.path.join(case.daemon.tmp, "crl", aki), exist_ok=True)
     open(os.path.join(case.daemon.tmp, "crl", aki, serial), "w").close()
 
@@ -9069,7 +9192,7 @@ class EapTlsCrlBackendLatency(EapTlsTestCase):
         stub.set(result={"CRL": result}, hold_type="CRL")
         before = len(stub.requests(type="CRL"))
         path = os.path.join(self.daemon.tmp, "latency.log")
-        offset = os.path.getsize(path) if os.path.exists(path) else 0
+        offset = self.daemon.log_end("latency")
 
         def release():
             deadline = time.monotonic() + 10
@@ -9269,15 +9392,7 @@ class DemoCA:
     def __init__(self, directory):
         self.cert = os.path.join(directory, "root.crt")
 
-    def context(self, cert=None, minimum=ssl.TLSVersion.TLSv1_3, maximum=None):
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.minimum_version = minimum
-        if maximum is not None:
-            ctx.maximum_version = maximum
-        ctx.load_verify_locations(self.cert)
-        if cert:
-            ctx.load_cert_chain(*cert)
-        return ctx
+    context = tls.CA.context   # it needs only self.cert
 
 
 @unittest.skipUnless("openssl" in features(), "EAP needs a build with OpenSSL")
@@ -9292,6 +9407,7 @@ class EapSample(DaemonTestCase):
     """
 
     UDP = True
+    UDP_OPTIONS = "aaa.protocol = radius.udp"   # as in the sample
 
     @classmethod
     def democa_edits(cls):
@@ -9346,8 +9462,8 @@ class EapSample(DaemonTestCase):
                 # the skip decorators above only cover missing tools.
                 raise AssertionError("sample/democa failed:\n%s" % p.stdout.decode("utf-8", "replace"))
             cls.TEMPLATE = sample.template("sample/tac_plus-ng-eap.cfg", [
-                ("\tlisten { port = 1812 protocol = UDP }\n"
-                 "\tlisten { port = 1813 protocol = UDP flag = accounting }\n",
+                ("\tlisten { port = 1812 protocol = UDP aaa.protocol = radius.udp }\n"
+                 "\tlisten { port = 1813 protocol = UDP aaa.protocol = radius.udp flag = accounting }\n",
                  "\tlisten { address = $address port = $port }\n$spawnd"),
                 ("include = $CONFDIR/radius-dict.cfg", 'include = "%s"' % DICTIONARY),
                 ("\tdevice world {\n\t\taddress = ::/0\n\t\tradius.key = demo",
@@ -9999,6 +10115,16 @@ class EapTlsAndMd5(EapInitialDuplicateHelpers, EapTlsTestCase):
         identifier, challenge = peer.challenge(peer.nak(eap[1], EAP_TYPE_MD5))
         self.assert_failure(peer.nak(identifier, EAP_TYPE_MD5), identifier)
 
+    def test_client_hello_to_md5_challenge_gets_failure(self):
+        """The MD5-Challenge ends TLS for the session: a ClientHello to it gets EAP-Failure, not a ServerHello."""
+        peer = self.md5_peer()
+        eap = self.assert_tls_start(peer.identity_response())
+        identifier, challenge = peer.challenge(peer.nak(eap[1], EAP_TYPE_MD5))
+        hello = client_hello(EapTlsPeer(peer.client, self.ca, "md5-user", cert=self.client_cert))
+        self.assert_failure(peer.send(radius.eap_tls_packet(radius.EAP_RESPONSE, identifier, 0, hello)), identifier)
+        # the failure ends the session: the MD5 response fails too
+        self.assert_failure(peer.md5_response(identifier, eap_md5_value(identifier, b"md5-secret", challenge)), identifier)
+
     def test_nak_tls_to_md5_challenge_gets_failure(self):
         """The TLS Start took TLS from the list: a Nak(TLS) to the MD5-Challenge fails."""
         peer = self.md5_peer()
@@ -10022,21 +10148,11 @@ class EapNakDuringTlsFlight(EapTlsTestCase):
 
     POLICY = EAP_TLS_MD5_POLICY
 
-    def client_hello(self, peer):
-        try:
-            peer.sslobj.do_handshake()
-        except ssl.SSLWantReadError:
-            hello = peer.outgoing.read()
-        else:
-            raise AssertionError("handshake completed without a client flight")
-        self.assertTrue(hello, "no ClientHello produced")
-        return hello
-
     def test_nak_after_the_handshake_started_fails(self):
         c = self.radius("radsecret")
         peer = EapTlsPeer(c, self.ca, "cert-user", cert=self.client_cert)
         peer.start()
-        hello = self.client_hello(peer)
+        hello = client_hello(peer)
         reply = peer.send_eap(radius.eap_tls_packet(radius.EAP_RESPONSE,
                                                     peer.identifier, 0, hello))
         self.assertEqual(reply.code_name, "Access-Challenge", reply)
@@ -10062,7 +10178,7 @@ class EapNakDuringTlsFlight(EapTlsTestCase):
         c = self.radius("radsecret")
         peer = EapTlsPeer(c, self.ca, "cert-user", cert=self.client_cert)
         peer.start()
-        hello = self.client_hello(peer)
+        hello = client_hello(peer)
         self.assertGreater(len(hello), 10)
 
         first = radius.eap_tls_packet(radius.EAP_RESPONSE, peer.identifier,

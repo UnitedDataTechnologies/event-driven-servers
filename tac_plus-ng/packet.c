@@ -1833,8 +1833,6 @@ static int rad_eap_read(struct context *ctx, rad_pak_hdr *pak)
 	cleanup_session(old, 0);
 
     tac_session *session = new_session(ctx, NULL, pak);
-    if (!session)
-	return 0;
 
     attach_in(session, ctx);
     ctx->in = NULL;
@@ -2081,6 +2079,14 @@ static ssize_t write_ex(int fd, const void *buf, size_t count, enum io_status *s
     return len;
 }
 
+// "single-connection may-close = yes": no request of the context is open, queued or held by EAP
+static int may_close(struct context *ctx)
+{
+    return ctx->host->cleanup_when_idle == TRISTATE_YES && !inject_pending(ctx) && !RB_first(ctx->sessions)
+	&& (!ctx->single_connection_flag || (die_when_idle && !RB_first(ctx->shellctxcache)))
+	&& ctx->eap_hold_until < io_now.tv_sec;
+}
+
 void tac_write(struct context *ctx, int cur)
 {
     ctx->last_io = io_now.tv_sec;
@@ -2110,7 +2116,8 @@ void tac_write(struct context *ctx, int cur)
     }
     io_clr_o(ctx->io, cur);
 
-    if (ctx->dying && !ctx->delayed && !(ctx->udp_drain && RB_first(ctx->sessions)))	// a request still waits for its reply
+    if (!ctx->delayed && ((ctx->dying && !(ctx->udp_drain && RB_first(ctx->sessions)))	// a request still waits for its reply
+			  || (ctx->close_when_idle && may_close(ctx))))
 	cleanup(ctx, cur);
 }
 
@@ -2201,11 +2208,9 @@ void cleanup_session(tac_session *session, int may_clean_ctx)
 	cleanse_string(session->password_new);
     mem_destroy(session->mem);
     mem_free(ctx->mem, &session);
-    if (((ctx->host->cleanup_when_idle == TRISTATE_YES) && may_clean_ctx && !inject_pending(ctx))	// queued requests first
-	&& (!ctx->single_connection_flag || (die_when_idle && !RB_first(ctx->sessions) && !RB_first(ctx->shellctxcache)))
-	&& ctx->eap_hold_until < io_now.tv_sec) {
+    if (may_clean_ctx && may_close(ctx)) {
 	if (ctx->out || ctx->delayed)	// pending output
-	    ctx->dying = 1;
+	    ctx->close_when_idle = 1;
 	else
 	    cleanup(ctx, ctx->sock);
     }

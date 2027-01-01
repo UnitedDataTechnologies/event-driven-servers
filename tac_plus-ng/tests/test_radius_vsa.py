@@ -104,21 +104,21 @@ class VendorFormat(DaemonTestCase):
         return self.daemon.wait_log(name, text, offset=offset)
 
     def test_format_4_0_sub_attribute_matches(self):
-        offset = self.daemon.log_size("radargs")
+        offset = self.daemon.log_end("radargs")
         r = self.login(vsa(VID_WIDE, struct.pack("!I", 70000) + b"ops"))
         self.assertEqual(r.code_name, "Access-Accept", r)
         self.assertEqual(r.get(radius.REPLY_MESSAGE), [b"wide ops"])
         self.wait_new_log("radargs", "Wide:Wide-Role=ops", offset)
 
     def test_format_2_1_sub_attribute_matches(self):
-        offset = self.daemon.log_size("radargs")
+        offset = self.daemon.log_end("radargs")
         r = self.login(vsa(VID_SHORT, struct.pack("!HB", 301, 6) + b"ops"))
         self.assertEqual(r.code_name, "Access-Accept", r)
         self.assertEqual(r.get(radius.REPLY_MESSAGE), [b"short ops"])
         self.wait_new_log("radargs", "Short:Short-Group=ops", offset)
 
     def test_format_2_1_second_sub_attribute_in_one_vsa_matches(self):
-        offset = self.daemon.log_size("radargs")
+        offset = self.daemon.log_end("radargs")
         r = self.login(vsa(VID_SHORT, struct.pack("!HB", 300, 8) + b"admin" + struct.pack("!HB", 301, 6) + b"ops"))
         self.assertEqual(r.code_name, "Access-Accept", r)
         self.assertEqual(r.get(radius.REPLY_MESSAGE), [b"short ops"])
@@ -132,14 +132,14 @@ class VendorFormat(DaemonTestCase):
 
     def test_format_1_1_vsa_with_two_sub_attributes_is_dumped(self):
         """The dump read the length of the next sub-attribute from the VSA header, not from the sub-attribute."""
-        offset = self.daemon.log_size("radargs")
+        offset = self.daemon.log_end("radargs")
         r = self.login(vsa(VID_JUNIPER, bytes([1, 5]) + b"ops" + bytes([2, 6]) + b"show"))
         self.assertEqual(r.code_name, "Access-Accept", r)
         self.wait_new_log("radargs", "Juniper:Juniper-Local-User-Name=ops Juniper:Juniper-Allow-Commands=show", offset)
 
     def test_format_4_1_reply_sub_attribute_is_dumped_once(self):
         """The dump took a vendor id byte as a length and dumped bytes from after the VSA."""
-        offset = self.daemon.log_size("radrargs")
+        offset = self.daemon.log_end("radrargs")
         r = self.login()
         self.assertEqual(r.code_name, "Access-Accept", r)
         self.assertIn(struct.pack("!I", VID_BIG) + struct.pack("!IBI", 70000, 9, 1), r.get(VENDOR_SPECIFIC))

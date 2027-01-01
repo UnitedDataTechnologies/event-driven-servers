@@ -52,7 +52,7 @@ import tempfile
 import unittest
 
 from tactest import DaemonTestCase, config, features, tls
-from tactest.daemon import binary, parse_only, sanitizer_env, sanitizers
+from tactest.daemon import binary, end_marked, marked_env, parse_only, run_marked, sanitizer_env, sanitizers
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 COMPONENT = os.path.dirname(TESTS)
@@ -532,8 +532,9 @@ class ErrorLine(unittest.TestCase):
 def parse_on_a_terminal(path, timeout=30):
     """tac_plus-ng -P path with stderr on a terminal: (exit code, output with "\\n" line ends)."""
     master, slave = pty.openpty()
+    env, mark = marked_env(sanitizer_env())     # as run_marked(): an end also ends the parser that "-P" forks
     with subprocess.Popen([binary("tac_plus-ng"), "-P", path], stdin=subprocess.DEVNULL, stdout=slave, stderr=slave,
-                          cwd=TOP, env=sanitizer_env()) as p:
+                          cwd=TOP, env=env) as p:
         os.close(slave)
         chunks = []
         try:
@@ -546,10 +547,15 @@ def parse_on_a_terminal(path, timeout=30):
                     break
                 chunks.append(data)
             else:
-                p.kill()
+                end_marked(p, mark)
             code = p.wait(timeout=timeout)
+        except BaseException:
+            end_marked(p, mark)
+            raise
         finally:
             os.close(master)
+        if code < 0:
+            end_marked(p, mark)
     out = b"".join(chunks).decode("utf-8", "replace").replace("\r\n", "\n")
     return (128 - code if code >= 128 else code), out  # as parse_only()
 
@@ -944,6 +950,18 @@ class PskMinimumLength(unittest.TestCase):
                 self.assertGreater(code, 0, out)
                 self.assertIn(self.TOO_SHORT, out)
 
+    def test_empty_hex_key_as_the_first_secret(self):
+        """No secret before it: the length check comes before the storage of the key."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "psk.cfg")
+            with open(path, "w") as f:
+                f.write("id = spawnd { listen = { port = 4949 tls = yes tls psk = yes } }\n"
+                        "id = tac_plus-ng {\n\ttls psk = yes\n"
+                        "\tdevice psknas {\n\t\ttls psk id = psknas\n\t\ttls psk key = hex \"\"\n\t}\n}\n")
+            code, out = check(path)
+        self.assertGreater(code, 0, out)
+        self.assertIn(self.TOO_SHORT, out)
+
     def test_short_tacng_value_is_refused(self):
         for value in ("$tacng$", "$tacng$1", "$tacng$1$"):
             with self.subTest(value=value):
@@ -1095,9 +1113,9 @@ class ConditionMemory(unittest.TestCase):
             env = sanitizer_env()
             # ASan keeps freed memory in quarantine; reuse it, as the C library does
             env["ASAN_OPTIONS"] += ":quarantine_size_mb=0"
-            p = subprocess.run([sys.executable, "-c", PEAK_RSS, binary(), "-P", path], stdout=subprocess.PIPE,
-                               stdin=subprocess.DEVNULL, env=env, timeout=60, check=True)
-            return int(p.stdout)
+            code, out = run_marked([sys.executable, "-c", PEAK_RSS, binary(), "-P", path], 60, env)
+            self.assertEqual(code, 0)
+            return int(out)
 
     def test_conditions_are_freed_after_parsing(self):
         # KB per condition, fixed / lost: glibc 0 / 47, musl 0 / 8 (it touches less of a fresh

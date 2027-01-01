@@ -68,5 +68,7 @@ void *mem_attach(mem_t *, void *);
 void *mem_detach(mem_t * m, void *p);
 int mem_contains(mem_t * m, void *p);
 void mem_add_free(mem_t * m, void (*)(void *), void *);
+void mem_add_wipe(mem_t * m, void *p, size_t len);	// erase len bytes at p before m goes
+void *mem_alloc_nodump(size_t len);
 
 #endif				/* __MEMOPS_H__ */

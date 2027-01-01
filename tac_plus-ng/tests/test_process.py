@@ -29,6 +29,7 @@
 """spawnd and the workers: signals, connection life time."""
 
 import collections
+import contextlib
 import ctypes
 import errno
 import os
@@ -49,12 +50,14 @@ import time
 import unittest
 import unittest.mock
 
-from tactest import (LINUX, SOURCE, Closed, Daemon, DaemonTestCase, Packet, ProtocolError, Syslog, detect, needs_loopback_net,
-                     needs_syslog, needs_unix_diag, needs_wchan, radius, syslog_outside, wchan)
+from tactest import (LINUX, SOURCE, Closed, Connection, Daemon, DaemonTestCase, Packet, ProtocolError, Syslog, detect,
+                     needs_loopback_net, needs_epoll, needs_syslog, needs_unix_diag, needs_wchan, radius, stop_in_epoll_wait,
+                     syslog_outside, wchan)
 from tactest.daemon import (EX_TEMPFAIL, STOP_TIMEOUT, TCP_LISTEN, DaemonError, alive, binary, connections, cpu_seconds,
                             free_port, free_udp_port, proc_stat, process_title, sanitizer_env, signal_masks, sigstop, spawnd_queue,
                             spawnd_socket, tcp_fds, tcp_table, unix_socket)
 from tactest.daemon import _sock_diag_dump, sock_diag_missing
+from tactest.daemon import event_loop_waits as daemon_event_loop_waits
 from tactest.daemon import socket_inodes as daemon_socket_inodes
 from tactest.tacacs import HEADER_LEN
 from test_radius import NAS
@@ -266,7 +269,7 @@ class ConnectionTimeouts(DaemonTestCase):
         return r
 
     def test_timeouts_close_the_right_connections(self):
-        log_offset = self.daemon.log_size("connection")
+        log_offset = self.daemon.log_end("connection")
         start = time.monotonic()
         tcp = {
             "idle, connection timeout 600": (self.complete("127.0.0.4"), False),
@@ -309,7 +312,7 @@ class ConnectionTimeouts(DaemonTestCase):
             got.update({name: peer_closed(c.sock) for name, (c, _) in drip.items()})
             log = self.daemon.read_log("connection", log_offset)
             for name, (r, _) in udp.items():
-                got[name] = "CONN-STOP %s %d" % r.sock.getsockname()[:2] in log
+                got[name] = "CONN-STOP %s %d\n" % r.sock.getsockname()[:2] in log    # the port ends the record
             return got, log
 
         # wait for the expected closures and for the first check of the busy connection; the margin lets late checks run
@@ -833,7 +836,8 @@ if ctypes.CDLL(None, use_errno=True).epoll_ctl(ep, 2, fd, None):
 
 # LD_PRELOAD for spawnd (the process that the test started) or for its workers (FAIL_IN), after FAIL_AFTER calls and
 # FAIL_TIMES times (-1: each time): no epoll watch left (ENOSPC) for each listener, pipe, UDP socket or Unix datagram
-# socket with a path, or listen() fails; FAIL_CALLS gets the CLOCK_MONOTONIC time and the fd of each listen() call
+# socket with a path, or listen() fails; FAIL_CALLS gets the CLOCK_MONOTONIC time and the fd of each listen() call;
+# FAIL_MOD_DELAY: the milliseconds that each epoll_ctl(EPOLL_CTL_MOD) for a pipe (FAIL = "pipe") waits first
 FAILING_CALLS = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -849,7 +853,7 @@ FAILING_CALLS = r"""
 #include <time.h>
 #include <unistd.h>
 
-static int active, after, times;
+static int active, after, times, mod_delay;
 
 __attribute__((constructor)) static void init(void)
 {
@@ -858,6 +862,7 @@ __attribute__((constructor)) static void init(void)
     active = strcmp(getenv("FAIL_IN"), "worker") ? spawnd : !spawnd;
     after = atoi(getenv("FAIL_AFTER"));
     times = atoi(getenv("FAIL_TIMES"));
+    mod_delay = atoi(getenv("FAIL_MOD_DELAY"));
 }
 
 static int fail(void)
@@ -879,11 +884,16 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event *e)
     static int (*real)(int, int, int, struct epoll_event *);
     if (!real)
         real = (int (*)(int, int, int, struct epoll_event *)) dlsym(RTLD_NEXT, "epoll_ctl");
+    struct stat st;
+    if (active && op == EPOLL_CTL_MOD && mod_delay && !strcmp(getenv("FAIL"), "pipe") && !fstat(fd, &st)
+        && S_ISFIFO(st.st_mode)) {
+        struct timespec ts = { mod_delay / 1000, (mod_delay % 1000) * 1000000L };
+        nanosleep(&ts, NULL);
+    }
     if (active && op == EPOLL_CTL_ADD) {
         const char *what = getenv("FAIL");
         int on = 0;
         socklen_t len = sizeof(on);
-        struct stat st;
         struct sockaddr_un sa;
         socklen_t sa_len = sizeof(sa);
         if (((!strcmp(what, "listener") && !getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &on, &len) && on)
@@ -994,10 +1004,10 @@ class FailingCalls:
     """Starts the daemon with the FAILING_CALLS wrapper; the class sets SPAWND and EPOLL."""
 
     def start_failing(self, what, after, listen=None, body=POLICY, where="spawnd", times=-1, stdin=subprocess.DEVNULL,
-                      may_exit=False):
+                      may_exit=False, mod_delay=0):
         """The daemon, in which FAILING_CALLS fails what after the first calls; the file that gets a byte per failure.
 
-        may_exit: spawnd may exit at the start (the test checks the exit code).
+        may_exit: spawnd may exit at the start (the test checks the exit code). mod_delay: FAIL_MOD_DELAY.
         """
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if not cc:
@@ -1009,7 +1019,8 @@ class FailingCalls:
             f.write(FAILING_CALLS)
         subprocess.run([cc, "-shared", "-fPIC", "-o", lib, lib[:-3] + ".c", "-ldl"], check=True)
         d.env.update(self.EPOLL, LD_PRELOAD=lib, FAIL=what, FAIL_IN=where, FAIL_AFTER=str(after), FAIL_TIMES=str(times),
-                     FAIL_PARENT=str(os.getpid()), FAIL_COUNT=count, FAIL_CALLS=count + ".calls",
+                     FAIL_MOD_DELAY=str(mod_delay), FAIL_PARENT=str(os.getpid()), FAIL_COUNT=count,
+                     FAIL_CALLS=count + ".calls",
                      # a gcc build: the wrapper comes before libasan
                      ASAN_OPTIONS=sanitizer_env(d.tmp)["ASAN_OPTIONS"] + ":verify_asan_link_order=0")
         self.track(d)
@@ -1034,6 +1045,7 @@ class FailingCalls:
 
 
 @unittest.skipUnless(LINUX, "the epoll set of spawnd is read through /proc")
+@needs_epoll
 class ListenerFailure(FailingCalls, DaemonTestCase):
     """spawnd binds a listener again after an error on it.
 
@@ -1125,6 +1137,35 @@ class ListenerFailure(FailingCalls, DaemonTestCase):
         self.assertEqual(waiting.pap("alice", "alicepw").status_name, "PASS")
         waiting.close()
         self.check_listener(d)
+
+    @needs_wchan
+    def test_bind_retry_at_the_user_limit(self):
+        """A listener that binds in a "bind retry delay" retry at the limit takes no connections before a user slot is free."""
+        other = socket.create_server(("127.0.0.1", free_port("127.0.0.1")))
+        self.addCleanup(other.close)
+        port = other.getsockname()[1]
+        retry = "\tlisten { address = 127.0.0.1 port = %d bind retry delay = 1 }\n" % port
+        with unittest.mock.patch.dict(os.environ, self.EPOLL):
+            d = self.start_daemon(POLICY, spawnd=self.SPAWND + retry)
+        held, _, _ = self.at_the_limit(d)
+        other.close()
+        wait_for(self, lambda: listener_fds(d.pid, port), "spawnd did not bind the free port again")
+        waiting = Connection((d.address, port), d.key, timeout=5.0)
+        self.addCleanup(waiting.close)
+        # in epoll_wait(), spawnd has made each change of its epoll set
+        stop_in_epoll_wait(d.pid)
+        try:
+            _, targets = epoll_set(d.pid)
+            (listener,) = listener_fds(d.pid, port)
+        finally:
+            os.kill(d.pid, signal.SIGCONT)
+        self.assertIn(listener, targets, "the new listener is not in the epoll set")
+        self.assertFalse(targets[listener] & EPOLLIN, "spawnd reads the new listener at the user limit")
+        held.close()
+        self.assertEqual(waiting.pap("alice", "alicepw").status_name, "PASS")
+        waiting.close()
+        with Connection((d.address, port), d.key, timeout=5.0) as t:
+            self.assertEqual(t.pap("alice", "alicepw").status_name, "PASS")
 
     def test_listener_from_inetd_fails(self):
         """spawnd cannot bind the listener from inetd again: it exits, and inetd starts it again."""
@@ -1225,17 +1266,21 @@ class ListenerFailure(FailingCalls, DaemonTestCase):
         self.assertEqual([fd for _, fd in self.listen_calls(count)], [0], "not the listener from inetd")
 
     def test_termination_pipe_registration_fails(self):
-        """spawnd cannot see SIGTERM without the pipe: it exits, and does not abort in io_invalid_e()."""
-        # the first poll finds the failed watch after spawnd forks a worker, so the exit can come after start()
-        d, count = self.start_failing("pipe", 0, may_exit=True)
-        try:
-            self.assertEqual(d.proc.wait(5), os.EX_OSERR, d.stderr_tail())
-        except subprocess.TimeoutExpired:
-            self.fail("spawnd runs on without its termination pipe")
+        """spawnd cannot see SIGTERM without the pipe: it exits, and does not abort in io_invalid_e().
+
+        The first poll finds the failed watch after spawnd forked a worker: start() waits for the event loop, so it
+        sees the exit.
+        """
+        if daemon_event_loop_waits() is None:
+            self.skipTest("the host denies the read of /proc/<pid>/syscall: start() cannot wait for the event loop")
+        # the delay holds spawnd before that poll, after its worker started
+        d, count = self.start_failing("pipe", 0, may_exit=True, mod_delay=500)
+        self.assertEqual(d.exit_code, os.EX_OSERR, d.stderr_tail())
         self.assertEqual(self.failures(count), 1)
 
 
 @unittest.skipUnless(LINUX, "the wrapper of epoll_ctl() is for Linux")
+@needs_epoll
 class RemoteWatchFailure(FailingCalls, DaemonTestCase):
     """The remote MAVIS module opens a new UDP socket after io_poll() could not watch its socket.
 
@@ -1259,7 +1304,7 @@ class RemoteWatchFailure(FailingCalls, DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
                 av[b"6"] = b"ACK"
@@ -1360,15 +1405,17 @@ class DyingWorker(DaemonTestCase):
 
     @staticmethod
     def after_next_tick(margin=2):
-        """Wait until margin seconds after the next time spawnd flags idle workers dying.
+        """Wait until margin seconds after the next time spawnd flags idle workers dying; the time of the flag after it.
 
         periodics() in mavis/spawnd_main.c runs once a second and flags them only in a
         second that is a multiple of 8, so the flag comes up to 1 s after that boundary.
         Each run starts 1 s after the start of the last run, so a late run can skip that
-        second: then the flag comes 8 s later.
+        second: then the flag comes 8 s later. No flag comes before the next boundary.
         """
         now = time.time()
-        select.select([], [], [], (int(now) // 8 + 1) * 8 + margin - now)
+        tick = (int(now) // 8 + 1) * 8
+        select.select([], [], [], tick + margin - now)
+        return tick + 8
 
     def wait_for(self, condition, timeout, message):
         deadline = time.monotonic() + timeout
@@ -1376,22 +1423,38 @@ class DyingWorker(DaemonTestCase):
             self.assertLess(time.monotonic(), deadline, message)
             select.select([], [], [], 0.02)
 
+    def stop_idle_worker(self, d, first):
+        """A second worker, stopped with no connection before spawnd can flag it dying; None if the stop came too late."""
+        # the open connection keeps spawnd from a flag while the new worker starts
+        with d.connect() as c:
+            self.assertEqual(c.pap("alice", "alicepw").status_name, "PASS")
+            # until spawnd counts this connection, its title shows 1 too: only a 1 after the 2 comes from SCM_DONE
+            self.wait_for(lambda: connections(d.pid) == 2, 5, "spawnd did not count the connection")
+            (idle,) = set(d.workers()) - {first}
+            flag = self.after_next_tick()
+        # spawnd flags only a worker whose SCM_DONE it has read
+        self.wait_for(lambda: connections(d.pid) == 1, 5, "spawnd did not count the closed connection")
+        with contextlib.suppress(ProcessLookupError):  # a flag can have retired it already
+            os.kill(idle, signal.SIGSTOP)
+        if time.time() < flag:  # the SIGSTOP came before the flag
+            sigstop(idle)
+            self.addCleanup(resume, idle)
+            return idle
+        resume(idle)    # a flag can have come first: let the worker go, as spawnd retires it at a later flag anyway
+        self.wait_for(lambda: not alive(idle), 20, "spawnd did not retire the idle worker")
+        return None
+
     def test_connection_while_the_free_worker_may_die(self):
         d = self.start_daemon(POLICY, spawnd=self.SPAWND)
         (first,) = d.workers()
         full = self.connect(daemon=d)
         self.assertEqual(full.pap("alice", "alicepw").status_name, "PASS")
-        # the second worker must stop before spawnd can flag it: start right after a flag run
-        self.after_next_tick()
-        with d.connect() as c:
-            self.assertEqual(c.pap("alice", "alicepw").status_name, "PASS")
-            # until spawnd counts this connection, its title shows 1 too: only a 1 after the 2 comes from SCM_DONE
-            self.wait_for(lambda: connections(d.pid) == 2, 5, "spawnd did not count the connection")
-        (idle,) = set(d.workers()) - {first}
-        # spawnd flags only a worker whose SCM_DONE it has read
-        self.wait_for(lambda: connections(d.pid) == 1, 5, "spawnd did not count the closed connection")
-        sigstop(idle)
-        self.addCleanup(resume, idle)
+        for _ in range(3):
+            idle = self.stop_idle_worker(d, first)
+            if idle:
+                break
+        else:
+            self.fail("the test did not stop the idle worker before spawnd flagged it, in 3 tries")
 
         self.wait_for(lambda: spawnd_queue(d.pid, idle), 20, "spawnd did not send SCM_MAY_DIE to the idle worker")
 
@@ -1464,34 +1527,49 @@ class WorkerConfigurationError(DaemonTestCase):
             f.write(text)
         os.replace(path + ".new", path)
 
-    def break_and_fix(self, d, path, bad, good):
-        """Write bad to path, end the workers, see the new workers fail, then write good: a new worker serves."""
+    def break_and_fix(self, d, log, path, bad, good, bad_cfg=False):
+        """Write bad to path and end the workers. The new workers read bad and exit with 78: spawnd must log such an
+        exit, and with bad_cfg the SCM_BAD_CFG of a worker, and run on. Then write good: a new worker serves.
+
+        A connection only makes spawnd start a new worker: a reply timeout does not show that a worker read bad, and
+        periodics() can reap a worker before spawnd reads its SCM_BAD_CFG.
+        """
         self.login_and_wait_for_done(d)
         self.write(path, bad)
         for pid in d.workers():
             os.kill(pid, signal.SIGKILL)
-        failed = 0
-        deadline = time.monotonic() + 10
-        while failed < 2:       # the new workers read the file that does not parse
-            self.assertIsNone(d.proc.poll(), "the master exited:\n" + d.stderr_tail())
-            self.assertLess(time.monotonic(), deadline, "no failed login\n" + d.stderr_tail())
+        wanted = [b"terminated with a configuration error (exit code 78)"]
+        if bad_cfg:
+            wanted.append(b"Child reported fatal configuration problem.")
+        deadline = time.monotonic() + 20
+        while not all(any(w in m for m in log.messages) for w in wanted):
+            self.assertIsNone(d.proc.poll(), "the master exited:\n" + self.messages(log))
+            self.assertLess(time.monotonic(), deadline, "spawnd did not log %r:\n%s" % (wanted, self.messages(log)))
             try:
                 with d.connect(timeout=2.0) as c:
-                    c.pap("alice", "alicepw")
+                    self.assertNotEqual(c.pap("alice", "alicepw").status_name, "PASS", "a worker served with bad")
             except (OSError, Closed, ProtocolError):
-                failed += 1
+                pass
             select.select([], [], [], 0.5)
-        select.select([], [], [], 1.5)  # periodics() of spawnd sees the exit of the last worker
-        self.assertIsNone(d.proc.poll(), "the master exited:\n" + d.stderr_tail())
         self.write(path, good)
         self.login_within(d, 10, "no login after the file was fixed")
+        select.select([], [], [], 1.5)  # periodics() of spawnd reaps the last workers that read bad
+        self.assertIsNone(d.proc.poll(), "the master exited:\n" + self.messages(log))
 
+    @staticmethod
+    def messages(log):
+        return b"\n".join(log.messages).decode("utf-8", "replace")
+
+    @needs_syslog
     def test_worker_with_a_configuration_error_does_not_stop_the_service(self):
         """parse_file() exits with EX_CONFIG and sends nothing to spawnd."""
+        if syslog_outside(self):
+            return
+        log = Syslog(self)
         addresses = self.scratch_file("addresses", "127.0.0.3\n")
         d = self.start_daemon(POLICY + '\tdevice filenas {\n\t\taddress file = "%s"\n\t\tkey = filekey\n\t}\n' % addresses,
                               check=False)
-        self.break_and_fix(d, addresses, "no-address\n", "127.0.0.3\n")
+        self.break_and_fix(d, log, addresses, "no-address\n", "127.0.0.3\n")
 
     @needs_syslog
     @unittest.skipUnless(shutil.which("strace") and ptrace_allowed(), "strace, and ptrace that Yama allows")
@@ -1544,11 +1622,15 @@ class WorkerConfigurationError(DaemonTestCase):
                 except subprocess.TimeoutExpired:
                     self.fail("the master did not exit\n" + d.stderr_tail())
 
+    @needs_syslog
     def test_worker_with_a_syntax_error_does_not_stop_the_service(self):
         """cfg_read_config() sends SCM_BAD_CFG to spawnd before it exits with EX_CONFIG."""
+        if syslog_outside(self):
+            return
+        log = Syslog(self)
         d = self.start_daemon(POLICY, check=False)
         good = d.config_text()
-        self.break_and_fix(d, d.cfg, good.replace("ruleset {", "no such directive\n\truleset {", 1), good)
+        self.break_and_fix(d, log, d.cfg, good.replace("ruleset {", "no such directive\n\truleset {", 1), good, bad_cfg=True)
 
 
 def pending(pid):
@@ -1716,6 +1798,11 @@ class SigtermBeforeExecv(DaemonTestCase):
         except FileNotFoundError:
             return False
 
+    @staticmethod
+    def passed(d, worker):
+        """spawnd sent the connection to worker: SCM_SECRET waits from before fork(), so also spawnd closed its copy."""
+        return spawnd_queue(d.pid, worker) and all(state == TCP_LISTEN for port, state in tcp_fds(d.pid) if port == d.port)
+
     @needs_syslog
     @needs_unix_diag
     @needs_wchan
@@ -1734,7 +1821,7 @@ class SigtermBeforeExecv(DaemonTestCase):
                  "the new worker did not wait in syslog() before execv()")
         (new,) = set(d.workers()) - {first}
         # a failed handoff would go to a replacement worker, which then holds the last slot
-        wait_for(self, lambda: spawnd_queue(d.pid, new), "spawnd did not pass the connection to the new worker")
+        wait_for(self, lambda: self.passed(d, new), "spawnd did not pass the connection to the new worker")
         os.kill(new, signal.SIGTERM)
         wait_for(self, lambda: not alive(new), "the new worker did not end on SIGTERM before execv()")
         log.resume()
@@ -1892,7 +1979,7 @@ class DoneMessagesWaitForSpawnd:
             self.assertNotEqual(late.recv(1), b"", "the connection was closed")
         except ConnectionResetError:
             self.fail("the connection was reset")
-        except socket.timeout:
+        except TimeoutError:
             pass
         # the worker has the connection among its fds and read the message (MSG_PEEK shows the fd before that)
         found, _ = _sock_diag_dump(d.address, d.port, socket.IPPROTO_TCP)
@@ -1904,7 +1991,7 @@ class DoneMessagesWaitForSpawnd:
 
         wait_for(self, read, "the worker did not read the connection")
         late.settimeout(0.5)
-        with self.assertRaises(socket.timeout, msg="the worker closed the connection"):
+        with self.assertRaises(TimeoutError, msg="the worker closed the connection"):
             late.recv(1)
 
     def test_sighup_tells_spawnd(self):
@@ -2106,6 +2193,24 @@ class OverloadReset(DaemonTestCase):
         with d.connect(listener="retry") as c:
             self.assertEqual(c.pap("alice", "alicepw").status_name, "PASS")
 
+    def test_bind_retry_at_the_user_limit(self):
+        """A "bind retry delay" retry at the limit binds nothing: spawnd binds the listener when the user leaves."""
+        other = socket.create_server(("127.0.0.1", free_port("127.0.0.1")))
+        self.addCleanup(other.close)
+        port = other.getsockname()[1]
+        retry = "\tlisten { address = 127.0.0.1 port = %d bind retry delay = 1 }\n" % port
+        d = self.start_daemon(POLICY, spawnd=self.SPAWND + retry)
+        with d.connect() as c:
+            self.assertEqual(c.pap("alice", "alicepw").status_name, "PASS")
+            self.wait_listening(d, False)
+            other.close()
+            select.select([], [], [], 2.5)  # no trace of a retry that binds nothing: wait for two of them
+            self.assertNotIn((port, TCP_LISTEN), tcp_fds(d.pid), "a retry bound the listener at the user limit")
+        self.wait_listening(d, True, port)
+        with Connection((d.address, port), d.key, timeout=5.0) as t:
+            self.assertEqual(t.pap("alice", "alicepw").status_name, "PASS")
+        self.wait_listening(d, True)    # this user filled the limit again
+
 
 class ListenerAtTheStart(DaemonTestCase):
     """At its first start, spawnd exits with EX_TEMPFAIL if a listener without "bind retry delay" is not bound.
@@ -2142,24 +2247,30 @@ class ListenerAtTheStart(DaemonTestCase):
         path = path or d.stderr_path
         wait_for(self, lambda: line in self.text(path), lambda: "%r not in %s:\n%s" % (line, path, self.text(path)))
 
-    def spawn(self, listener, port=0, stdin=subprocess.DEVNULL, stderr=None, preexec_fn=None, env=None, asan_options="",
-              extra=""):
-        """spawnd with a listener on port (0: any free port) and the listener text, started here; its stdout file.
+    def spawn(self, listener, stdin=subprocess.DEVNULL, stderr=None, preexec_fn=None, env=None, asan_options="",
+              extra="", check=True):
+        """spawnd with a listener of the listener text on 127.0.0.1, started here; its stdout file.
 
-        Returns when spawnd has a worker (it bound its listeners) or has exited.
+        Returns when spawnd has a worker (it bound its listeners) or has exited. check=False: spawnd exits on purpose,
+        so the crash detectors do not run at the end (as start_daemon()). Else the first listener of the template gets
+        a free port, for the probe of the crash detectors; with check=False it has port 0.
         """
         d = Daemon(POLICY, name=self.id().split(".")[-1], spawnd=extra + "\tlisten { address = 127.0.0.1 %s }\n" % listener)
-        d.port = port
+        d.port = free_port("127.0.0.1") if check else 0
+        d.baseline = None
         d.write_config()
         stdout = os.path.join(d.tmp, "stdout.log")
+        start = detect.Position(d)
         with open(d.stderr_path, "ab") as f, open(stdout, "ab") as out:
             env = {**sanitizer_env(d.tmp), **(env or {})}
             env["ASAN_OPTIONS"] += asan_options
             d.proc = subprocess.Popen([binary(), "-f", d.cfg], stdin=stdin, stdout=out, stderr=f if stderr is None else stderr,
                                       env=env, preexec_fn=preexec_fn)
         self._scratch.append(d)
-        self.addCleanup(self._finish_daemon, d, False)
+        self.addCleanup(self._finish_daemon, d, check)
         wait_for(self, lambda: d.workers() or d.proc.poll() is not None, "spawnd did not start a worker or exit")
+        if check:
+            d.baseline = detect.Baseline(d, since=start)
         return d, stdout
 
     def wrapper(self, source):
@@ -2190,7 +2301,7 @@ class ListenerAtTheStart(DaemonTestCase):
                 log = os.path.join(os.path.dirname(lib), "forks-" + protocol)
                 # a gcc build: the wrapper comes before libasan
                 d, stdout = self.spawn("port = %d protocol = %s" % (port, protocol), env={"LD_PRELOAD": lib, "FORK_LOG": log},
-                                       asan_options=":verify_asan_link_order=0")
+                                       asan_options=":verify_asan_link_order=0", check=False)
                 self.assert_exit(d)
                 self.assertFalse(os.path.exists(log), "spawnd forked before it exited")
                 self.assertIn(self.line(port) + self.exit_line(port), self.text(d.stderr_path))
@@ -2201,7 +2312,8 @@ class ListenerAtTheStart(DaemonTestCase):
         """Another socket with SO_REUSEADDR can bind the port too and listen first: listen() of spawnd fails."""
         lib = self.wrapper(LISTEN_FAILS)
         # the second listen() fails; a gcc build: the wrapper comes before libasan
-        d, _ = self.spawn("port = 0", env={"LD_PRELOAD": lib, "LISTEN_FAILS": "2"}, asan_options=":verify_asan_link_order=0")
+        d, _ = self.spawn("port = 0", env={"LD_PRELOAD": lib, "LISTEN_FAILS": "2"}, asan_options=":verify_asan_link_order=0",
+                          check=False)
         self.assert_exit(d)
         self.assertIn(self.line(0, "listen on") + self.exit_line(0), self.text(d.stderr_path))
 
@@ -2212,7 +2324,7 @@ class ListenerAtTheStart(DaemonTestCase):
         r, w = os.pipe()
         os.close(r)
         try:
-            d, _ = self.spawn("port = %d" % port, stderr=w)
+            d, _ = self.spawn("port = %d" % port, stderr=w, check=False)
         finally:
             os.close(w)
         self.assert_exit(d)
@@ -2256,7 +2368,7 @@ class ListenerAtTheStart(DaemonTestCase):
         _, port = self.held()
         inetd = socket.create_server(("127.0.0.1", 0))
         self.addCleanup(inetd.close)
-        d, stdout = self.spawn("port = %d" % port, stdin=inetd)
+        d, stdout = self.spawn("port = %d" % port, stdin=inetd, check=False)
         self.assert_exit(d)
         self.assertEqual(self.text(d.stderr_path) + self.text(stdout), "")
 

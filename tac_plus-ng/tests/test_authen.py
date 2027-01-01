@@ -30,16 +30,16 @@
 
 import os
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from tactest import LINUX, DaemonError, DaemonTestCase, config, features, needs_loopback_net, tacacs
+from tactest import DaemonError, DaemonTestCase, config, features, needs_loopback_net, tacacs
 from tactest.daemon import READY_TIMEOUT, parse_only
 from tactest.detect import sanitizer_reports
+from tactest.failing_alloc import FailingAlloc
 
 USERS = """
 	device single {
@@ -143,89 +143,26 @@ class AbortTrailingBytes(DaemonTestCase):
         self.assertNotIn("TRAILER", log)
 
 
-# LD_PRELOAD for the daemon: mem_alloc() of libmavis returns NULL for a matching call; FAIL_MEM_ALLOC_COUNT gets a byte per failure.
-# A call matches if it asks for FAIL_MEM_ALLOC_SIZE bytes (unset: any size) and the FAIL_MEM_ALLOC_ARM file exists (unset: always).
-# With FAIL_MEM_ALLOC_NTH, only the Nth matching call of each process fails; else all fail. A failure removes the arm file.
-FAILING_MEM_ALLOC = r"""
-#define _GNU_SOURCE
-#include <dlfcn.h>
-#include <fcntl.h>
-#include <stdlib.h>
-#include <unistd.h>
-
-void *mem_alloc(void *m, size_t size)
-{
-    static void *(*real)(void *, size_t);
-    static unsigned long calls;
-    if (!real)
-        real = (void *(*)(void *, size_t)) dlsym(RTLD_NEXT, "mem_alloc");
-    const char *want = getenv("FAIL_MEM_ALLOC_SIZE"), *nth = getenv("FAIL_MEM_ALLOC_NTH"), *arm = getenv("FAIL_MEM_ALLOC_ARM");
-    if ((!want || size == strtoul(want, NULL, 10)) && (!arm || !access(arm, F_OK))
-        && (!nth || ++calls == strtoul(nth, NULL, 10)) && (!arm || !unlink(arm))) {
-        int log = open(getenv("FAIL_MEM_ALLOC_COUNT"), O_WRONLY | O_APPEND | O_CREAT, 0600);
-        if (log > -1) {
-            if (write(log, "x", 1) < 0) {}
-            close(log);
-        }
-        return NULL;
-    }
-    return real(m, size);
-}
-"""
-
-
-def build_failing_mem_alloc(tmp, size=None, nth=None, arm=False):
-    """Build FAILING_MEM_ALLOC in the directory tmp. Returns the environment for the daemon, or None without a C compiler.
-
-    The environment has FAIL_MEM_ALLOC_COUNT (tmp/failures) and, with arm, FAIL_MEM_ALLOC_ARM (tmp/arm): create that file to arm.
-    """
-    if size is None and nth is None:
-        raise ValueError("give the size or the number of the call to fail")
-    cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if not cc:
-        return None
-    lib = os.path.join(tmp, "failing_mem_alloc.so")
-    with open(lib[:-3] + ".c", "w") as f:
-        f.write(FAILING_MEM_ALLOC)
-    subprocess.run([cc, "-shared", "-fPIC", "-o", lib, lib[:-3] + ".c", "-ldl"], check=True, timeout=120,
-                   stdin=subprocess.DEVNULL, capture_output=True)
-    env = {"LD_PRELOAD": lib, "FAIL_MEM_ALLOC_COUNT": os.path.join(tmp, "failures"),      # a gcc build: the wrapper comes before libasan
-           "ASAN_OPTIONS": ":".join(filter(None, (os.environ.get("ASAN_OPTIONS"), "verify_asan_link_order=0")))}
-    if size is not None:
-        env["FAIL_MEM_ALLOC_SIZE"] = str(size)
-    if nth is not None:
-        env["FAIL_MEM_ALLOC_NTH"] = str(nth)
-    if arm:
-        env["FAIL_MEM_ALLOC_ARM"] = os.path.join(tmp, "arm")
-    return env
-
-
-@unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
 class AbortTextWithoutMemory(DaemonTestCase):
-    """The abort log line keeps the stock text when the daemon gets no memory for the user data."""
+    """The worker gets no memory for the abort text: it exits with EX_OSERR, and a new worker serves the next login."""
 
     CONFIG = None
 
-    def test_abort_logs_the_stock_text(self):
-        tmp = tempfile.mkdtemp(prefix="tactest-mem-alloc-")
-        self.addCleanup(shutil.rmtree, tmp, True)
+    def test_worker_exits_and_a_new_one_serves(self):
         data = b"z" * 777
-        size = len("aborted by request") + len(data) + 4      # the abort text: hint, " (", user data, ")", NUL
-        env = build_failing_mem_alloc(tmp, size=size)
-        if not env:
-            self.skipTest("no C compiler for the LD_PRELOAD wrapper")
-        count = env["FAIL_MEM_ALLOC_COUNT"]
-        with mock.patch.dict(os.environ, env):
+        alloc = FailingAlloc("calloc", len("aborted by request") + len(data) + 4)     # hint, " (", user data, ")", NUL
+        self.addCleanup(alloc.remove)
+        with alloc.environ():
             d = self.start_daemon(USERS)
-        c = self.connect(daemon=d)
-        s = c.session()
+        s = self.connect(daemon=d).session()
         self.assertEqual(s.start(user="alice").status_name, "GETPASS")
+        alloc.arm()
         s.cont(data=data, abort=True)
-        self.assertTrue(c.silent(1.0), "the daemon answered an abort")
-        log = self.wait_log("authentication", "aborted by request", daemon=d)
-        self.assertEqual(os.path.getsize(count), 1, "the wrapper did not fail the allocation of the abort text")
-        self.assertNotIn("zzz", log)
+        pid = alloc.failed()
+        d.baseline.forget(pid)
+        self.assertEqual(alloc.exit_code(pid), os.EX_OSERR)
         self.assertTrue(self.connect(daemon=d).ascii_login("alice", "alicepw").ok)
+        self.assertNotIn(pid, d.workers())
 
 
 class ContinueDump(DaemonTestCase):

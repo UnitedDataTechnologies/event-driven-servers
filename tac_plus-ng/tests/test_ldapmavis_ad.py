@@ -36,6 +36,7 @@ from test_ldapmavis import (
     LDAPMAVIS,
     PERL,
     PYTHON,
+    backend_sanitizer,
     perl_ldap,
     perl_string,
     python_ldap3,
@@ -324,7 +325,7 @@ MODULE = string.Template("""
 		setenv LDAP_BASE = "$base"
 		setenv LDAP_USER = "$reader"
 		setenv LDAP_PASSWD = "$readerpw"
-$env
+$sanitizer$env
 		exec = $exec
 	}
 """)
@@ -388,7 +389,8 @@ class AdTests:
         # the daemon reads a quoted string as slapd.conf does
         lines = "\n".join(f"\t\tsetenv {k} = {slapd_arg(v)}" for k, v in {**tls, **env}.items() if v is not None)
         module = MODULE.substitute(module=self.MODULE, url=url, base=d.ou, reader=d.dn("reader"),
-                                   readerpw=d.password("reader"), env=lines, exec=command or self.EXEC)
+                                   readerpw=d.password("reader"), env=lines, sanitizer=backend_sanitizer(),
+                                   exec=command or self.EXEC)
         return self.start_daemon(POLICY.substitute(module=config + module, staff=d.dn("staff")), check=check)
 
     def start_relay(self, refuse=None):

@@ -9,7 +9,9 @@ forced result.
 """
 
 import os
+import socket
 import sys
+import threading
 import unittest
 
 from tactest import SOURCE, DaemonTestCase, Stub, features, needs_loopback_net, prefix, radius
@@ -223,27 +225,38 @@ class EnableWithTheSecondFactor(DaemonTestCase):
 		enable = login
 		mfa = yes
 	}
+	user pete {
+		password login = clear petepw
+		enable = permit
+		mfa = yes
+	}
 	ruleset { rule { script { permit } } }
 """
 
-    def check(self, user, password):
+    def check(self, user, password, hint="succeeded", prompts=("GETPASS",)):
+        """hint: the hint of the first factor, which an ACK of the second factor keeps."""
         stub = Stub(self.daemon)
-        # after a NAK only the request name is checked, not the text after it
-        for result, status, what in (("ACK", "PASS", "enable 15 succeeded\n"), ("NAK", "FAIL", "enable 15 ")):
+        for result, status, what in (("ACK", "PASS", f"enable 15 {hint}\n"), ("NAK", "FAIL", "enable 15 failed\n")):
             with self.subTest(result=result):
                 stub.set(result={"MFA": result})
                 before = stub.count(type="MFA")
-                offset = self.daemon.log_size("authentication")
+                offset = self.daemon.log_end("authentication")
                 r = self.connect().enable(password, user=user)
-                self.assertEqual(r.statuses, ["GETPASS", status], r)
+                self.assertEqual(r.statuses, [*prompts, status], r)
                 self.assertEqual([e["user"] for e in stub.requests(type="MFA")[before:]], [user])
-                self.daemon.wait_log("authentication", "\t%s\ttty0\t127.0.0.1\t%s" % (user, what), offset=offset)
+                content = self.daemon.wait_log("authentication", "\t%s\ttty0\t127.0.0.1\t%s" % (user, what), offset=offset)
+                # one line per request, after the time stamp and the device
+                self.assertEqual([line.split("\t", 1)[1] + "\n" for line in content.splitlines()],
+                                 ["%s\ttty0\t127.0.0.1\t%s" % (user, what)])
 
     def test_enable_password(self):
         self.check("alice", "enablepw")
 
     def test_enable_with_the_login_password(self):
         self.check("erin", "erinpw")
+
+    def test_enable_permit(self):
+        self.check("pete", "unused", hint="succeeded (permitted)", prompts=())
 
 
 # as radmavis (not radmavis-mt): the second factor is the password of the first factor, sent again
@@ -409,6 +422,181 @@ class RejectWithoutAcceptAttributes(DaemonTestCase):
                     self.assertEqual(len(microsoft_values(r, MS_MPPE_SEND_KEY)), 1, r)
                 else:
                     self.assertNoAcceptAttributes(r)
+
+
+# the result and the hint of each login, for the TACACS+ and the RADIUS log
+RESULT_LOG = """
+	log result {
+		destination = "$tmp/result.log"
+		authentication format = "$${user} $${result} $${hint}"
+		radius.access format = "$${user} $${result} $${hint}"
+	}
+	authentication log = result
+	radius.access log = result
+"""
+# a TACACS+ device and a RADIUS client that the ACLs of the tests below single out
+MARKED_NAS = "127.0.0.83"
+MARKED_DEVICES = f"""
+	include = "{DICTIONARY}"
+	device radius-nas {{
+		address = {NAS}
+		key = tactest
+		radius.key = {SECRET}
+	}}
+	device marked-dev {{
+		address = {MFA_DEVICE}
+		key = tactest
+	}}
+	device marked-nas {{
+		address = {MARKED_NAS}
+		key = tactest
+		radius.key = {SECRET}
+	}}
+	acl marked {{
+		if (device == marked-dev) permit
+		if (device == marked-nas) permit
+		deny
+	}}
+"""
+
+
+class LoginsWithTheSecondFactor:
+    """Logins with each client type and their log lines; DaemonTestCase mixin."""
+
+    KINDS = ("pap", "ascii_login", "radius")
+
+    def assertLogin(self, d, kind, user, password, ok, log, marked=False):
+        """marked: from marked-dev (TACACS+) or marked-nas (RADIUS)."""
+        offset = d.log_end("result")
+        if kind == "radius":
+            r = self.radius(SECRET, daemon=d, source=MARKED_NAS if marked else NAS).access_request(
+                user, password, message_authenticator=True)
+            self.assertEqual(r.code_name, "Access-Accept" if ok else "Access-Reject", r)
+        else:
+            r = getattr(self.connect(daemon=d, source=MFA_DEVICE if marked else None), kind)(user, password)
+            self.assertEqual(r.status_name, "PASS" if ok else "FAIL", r)
+        content = d.wait_log("result", f"{user} {log}\n", offset=offset)
+        # one line per login, after the time stamp
+        self.assertEqual([line.split(" ", 3)[3] for line in content.splitlines()], [f"{user} {log}"])
+
+
+@needs_loopback_net
+class SecondFactorWithoutAnAck(LoginsWithTheSecondFactor, DaemonTestCase):
+    """Only an ACK of the MFA request permits; the log gives the result of the MFA request.
+
+    The remote module gives up on an MFA request that its server does not
+    answer. A NAK, NOTFOUND, ERROR, no answer, and a request that "mavis
+    user filter" keeps from the backend give FAIL. The log line said
+    "succeeded" for them, with the result "unknown" when no answer came.
+    alice has a local first factor, bob is a user of the backend; the filter
+    keeps the MFA requests of carol from the marked devices from the backend.
+    """
+
+    CONFIG = None
+    # the answer of the server to the MFA request (None: no answer), the login result and the log line;
+    # the user response of each answer shows in the log that the daemon read that answer
+    ANSWERS = ((b"ACK", True, "permit succeeded [mfa ACK]"),
+               (b"NAK", False, "deny failed [mfa NAK]"),
+               (b"NFD", False, "deny failed [mfa NFD]"),
+               (b"ERR", False, "error failed (backend error) [mfa ERR]"),
+               (None, False, "deny failed"))
+
+    def peer(self, state):
+        """A server of the remote module: AUTH is ACK for the password of bob, MFA gets state["mfa"]."""
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.settimeout(0.1)
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    data, addr = sock.recvfrom(65536)
+                except TimeoutError:
+                    continue
+                av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
+                request, password = av[b"49"], av.pop(b"8", None)
+                state["requests"].append((request.decode(), av[b"4"].decode()))
+                if request == b"MFA":
+                    if state["mfa"] is None:
+                        continue
+                    av[b"6"] = state["mfa"]
+                    av[b"32"] = b"mfa " + state["mfa"]
+                else:
+                    av[b"6"] = b"ACK" if request == b"INFO" or password == b"bobpw" else b"NAK"
+                sock.sendto(b"".join(b"%s %s\n" % item for item in av.items()), addr)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(sock.close)
+        self.addCleanup(thread.join)
+        self.addCleanup(stop.set)
+        return sock.getsockname()[1]
+
+    def test_only_an_ack_permits(self):
+        state = {"requests": []}
+        d = self.start_daemon(MARKED_DEVICES + f"""
+	mavis module = remote {{
+		server {{ address = 127.0.0.1 port = {self.peer(state)} }}
+		timeout = 1
+		tries = 1
+	}}
+	acl not-marked-carol {{
+		if (user == carol && device == marked-dev) deny
+		if (user == carol && device == marked-nas) deny
+		permit
+	}}
+	mavis user filter = not-marked-carol
+	user backend = mavis
+	login backend = mavis
+	pap backend = mavis
+	mavis mfa = yes
+	user alice {{
+		password login = clear alicepw
+		password pap = login
+	}}
+	user carol {{
+		password login = clear carolpw
+		password pap = login
+	}}
+	ruleset {{ rule {{ script {{ permit }} }} }}
+""" + RESULT_LOG, udp=True)
+        for answer, ok, log in self.ANSWERS:
+            state["mfa"] = answer
+            for user, password in (("alice", "alicepw"), ("bob", "bobpw")):
+                for kind in self.KINDS:
+                    with self.subTest(answer=answer, user=user, kind=kind):
+                        before = len(state["requests"])
+                        self.assertLogin(d, kind, user, password, ok, log)
+                        self.assertEqual([r for r in state["requests"][before:] if r[0] == "MFA"], [("MFA", user)])
+        state["mfa"] = b"ACK"
+        for marked, ok, log in ((False, True, "permit succeeded [mfa ACK]"), (True, False, "deny failed")):
+            for kind in self.KINDS:
+                with self.subTest(user="carol", marked=marked, kind=kind):
+                    before = len(state["requests"])
+                    self.assertLogin(d, kind, "carol", "carolpw", ok, log, marked=marked)
+                    self.assertEqual(state["requests"][before:], [] if marked else [("MFA", "carol")])
+
+
+@needs_loopback_net
+class SecondFactorWithoutABackend(LoginsWithTheSecondFactor, DaemonTestCase):
+    """MFA without a MAVIS module: the login fails and the log says so; without MFA the same login passes."""
+
+    CONFIG = MARKED_DEVICES + """
+	mavis mfa acl = marked
+	user alice {
+		password login = clear alicepw
+		password pap = login
+	}
+	ruleset { rule { script { permit } } }
+""" + RESULT_LOG
+    UDP = True
+
+    def test_no_module(self):
+        for marked, ok, log in ((False, True, "permit succeeded"), (True, False, "deny failed")):
+            for kind in self.KINDS:
+                with self.subTest(marked=marked, kind=kind):
+                    self.assertLogin(self.daemon, kind, "alice", "alicepw", ok, log, marked=marked)
 
 
 if __name__ == "__main__":

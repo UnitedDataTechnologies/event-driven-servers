@@ -474,7 +474,7 @@ class Connection:
         while len(buf) < n:
             try:
                 chunk = self.sock.recv(n - len(buf))
-            except socket.timeout:
+            except TimeoutError:
                 raise TimeoutError("no reply from the daemon within %.1f s" % self.timeout)
             except (ConnectionResetError, ssl.SSLError) as e:
                 raise Closed("connection reset by the daemon after %d of %d bytes (%s)" % (len(buf), n, e))
@@ -513,7 +513,7 @@ class Connection:
         self.sock.settimeout(timeout)
         try:
             data = self.sock.recv(1)
-        except socket.timeout:
+        except TimeoutError:
             return None
         except (ConnectionResetError, ssl.SSLError):
             return b""

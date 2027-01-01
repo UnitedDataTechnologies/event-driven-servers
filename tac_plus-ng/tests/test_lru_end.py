@@ -209,7 +209,7 @@ class LruEnd(DaemonTestCase):
                 data = old.sock.recv(65536)
             except ConnectionError:
                 data = b""
-            except socket.timeout:
+            except TimeoutError:
                 self.fail("the connection stays open after its reply queue got full")
             received += data
             closed = not data

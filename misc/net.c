@@ -928,3 +928,28 @@ int v6_ptoh_ext(struct in6_addr *addr, struct in6_addr *mask, char *s)
 	return addr->s6_addr32[3] == INADDR_NONE;
     }
 }
+
+// The VRF name of socket s: the device of SO_BINDTODEVICE (Linux) or the routing table (OpenBSD). Returns its length, or -1.
+int socket_vrf(int s, char *vrf, size_t vrf_size)
+{
+#ifdef VRF_BINDTODEVICE
+    socklen_t opt_len = (socklen_t) vrf_size;
+    *vrf = 0;
+    if (getsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, (u_char *) vrf, &opt_len))
+	return -1;
+    if (opt_len > 0 && !vrf[opt_len - 1])
+	opt_len--;
+    return (int) opt_len;
+#endif
+#ifdef VRF_RTABLE
+    unsigned int opt;
+    socklen_t optlen = sizeof(opt);
+    if (getsockopt(s, SOL_SOCKET, SO_RTABLE, &opt, &optlen))
+	return -1;
+    return snprintf(vrf, vrf_size, "%u", opt);
+#endif
+    (void) s;
+    (void) vrf;
+    (void) vrf_size;
+    return 0;
+}

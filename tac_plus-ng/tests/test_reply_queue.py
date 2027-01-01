@@ -99,7 +99,7 @@ def read_until_quiet(s, quiet):
     while True:
         try:
             data = s.recv(65536)
-        except socket.timeout:
+        except TimeoutError:
             return count, False
         except ConnectionError:
             return count, True

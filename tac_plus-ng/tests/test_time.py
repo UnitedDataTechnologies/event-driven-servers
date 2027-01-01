@@ -7,10 +7,11 @@ hour, a day, a month) gives the same result. Each range that holds adds
 """
 
 import calendar
+import os
 import time
 import unittest
 
-from tactest import detect
+from tactest import LINUX, detect
 from test_policy import USER, PolicyTestCase, shell_profile
 
 UUCP_DAYS = ("Su", "Mo", "Tu", "We", "Th", "Fr", "Sa")
@@ -161,6 +162,41 @@ class TimeRangeFromAlias(PolicyTestCase):
 
     def test_time_range_holds(self):
         self.assertEqual(self.holds(), ["always"])
+
+
+@unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+class TimeRangeEndsAtTheMinute(PolicyTestCase):
+    """A range holds up to the end of its last minute, not one second longer.
+
+    eval_timespec() kept its result while valid_until (the first second of the next minute) was not below the time,
+    so the range of the minute before still held in second 0. The hook sets the clock of the daemon (gettimeofday())
+    to that second.
+    """
+
+    CONFIG = None
+
+    def test_range_does_not_hold_in_the_first_second_of_the_next_minute(self):
+        from test_radius_udp_queue import SpawndHook   # that module imports test_tls
+        hook = SpawndHook(self)
+        boundary = (int(time.time()) // 60 + 2) * 60
+        before, at = time.gmtime(boundary - 60), time.gmtime(boundary)
+        times = [("minute-before", f'"{before.tm_min} {before.tm_hour} * * *"'),
+                 ("minute-at", f'"{at.tm_min} {at.tm_hour} * * *"')]
+        decls = "".join(f"\ttime {name} {{ {entry} }}\n" for name, entry in times)
+        conditions = [(name, f"time == {name}") for name, _ in times]
+        self.daemon = hook.start_daemon(USER + "\ttime zone = UTC\n" + decls + shell_profile(conditions))
+        clock = hook.path("realtime-at")
+        self.addCleanup(lambda: os.path.exists(clock) and os.unlink(clock))
+
+        def daemon_time(t):
+            with open(clock + ".new", "w") as f:
+                f.write(str(t * 1000000))
+            os.replace(clock + ".new", clock)
+
+        daemon_time(boundary - 30)
+        self.assertEqual(self.holds(), ["minute-before"])
+        daemon_time(boundary)     # the first second of the next minute
+        self.assertEqual(self.holds(), ["minute-at"])
 
 
 if __name__ == "__main__":

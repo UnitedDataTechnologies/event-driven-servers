@@ -174,9 +174,6 @@ class Shadow(DaemonTestCase):
         self.assert_logins(d, [("changedpw", "FAIL"), ("newpw", "PASS")], ascii=True)
 
 
-SMS_OTP_DIR = "/tmp/sms-otp"  # the fixed directory of mavis_tacplus_sms.pl
-
-
 def md5(text):
     return hashlib.md5(text.encode()).hexdigest()
 
@@ -185,20 +182,19 @@ class Sms(DaemonTestCase):
     """mavis_tacplus_sms.pl: after the one-time password expired, the password with it fails.
 
     The script reads its one-time passwords from SMS_OTP_DIR; the test writes
-    one there for a user name of its own.
+    one in a directory of its own.
     """
 
     CONFIG = None
 
     def test_expired_one_time_password(self):
-        # the directory stays: another test run can use it at the same time
-        os.makedirs(SMS_OTP_DIR, mode=0o700, exist_ok=True)
-        if not os.access(SMS_OTP_DIR, os.W_OK | os.X_OK):
-            self.skipTest(f"{SMS_OTP_DIR} belongs to another user")
-        user = f"smstest{os.getpid()}"
+        otp_dir = os.path.join(os.path.dirname(self.scratch_file("x", "")), "otp")
+        os.mkdir(otp_dir, 0o700)
+        user = "smstest"
         d = self.start_daemon(f"""
 	mavis cache timeout = 120
 	mavis module = external {{
+		setenv SMS_OTP_DIR = "{otp_dir}"
 		exec = "{PERL}" "perl" "{os.path.join(LIB, "mavis_tacplus_sms.pl")}"
 	}}
 	user backend = mavis
@@ -208,13 +204,12 @@ class Sms(DaemonTestCase):
 """)
         with d.connect() as c:
             address = c.sock.getsockname()[0]
-        otp = os.path.join(SMS_OTP_DIR, md5(user) + md5(address))
-        self.addCleanup(lambda: os.path.exists(otp) and os.unlink(otp))
+        otp = os.path.join(otp_dir, md5(user) + md5(address))
         for expired, status in ((False, "PASS"), (True, "FAIL")):
             # write the code each time: a script that removes a used code has no file after the first login
             with open(otp, "w") as f:
                 # 60 s: time(NULL) of glibc in Perl can lag some milliseconds behind time.time()
-                f.write(f"serial=1\nhash={md5('123456')}\nexpires={int(time.time()) + (-60 if expired else 120)}\n")
+                f.write(f"serial=1\nhash={md5('123456')}\nexpires={int(time.time()) + (-60 if expired else 120)}\nwrong=0\n")
             with self.subTest(expired=expired), d.connect() as c:
                 self.assertEqual(c.pap(user, "123456pin").status_name, status)
 

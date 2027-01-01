@@ -555,11 +555,8 @@ int conn_connect(struct conn *conn)
     X509_VERIFY_PARAM_set_flags(SSL_CTX_get0_param(conn->ctx), X509_V_FLAG_PARTIAL_CHAIN);
 
     // on the context before SSL_new(), which copies it
-    int stream = conn->socket_type == SOCK_STREAM, version = 0;
+    int stream = conn->socket_type == SOCK_STREAM, version;
     switch (conn->tls_version) {
-    case 0x10:
-	version = stream ? TLS1_VERSION : DTLS1_VERSION;
-	break;
     case 0x12:
 	version = stream ? TLS1_2_VERSION : DTLS1_2_VERSION;
 	break;
@@ -572,15 +569,15 @@ int conn_connect(struct conn *conn)
 	version = TLS1_3_VERSION;
 #endif
 	break;
-    default:
-	;
+    default:			// conn_set_transport() sets no other version
+	return conn_connect_fail(conn);
     }
     int max_version = version;
     if (conn_is_radius11(conn)) {	// TLS 1.3 or later as the daemon requires it, DTLS 1.2 or later as the daemon accepts it
 	version = stream ? TLS1_3_VERSION : DTLS1_2_VERSION;
 	max_version = 0;	// the highest version of OpenSSL
     }
-    if (version && (!SSL_CTX_set_min_proto_version(conn->ctx, version) || !SSL_CTX_set_max_proto_version(conn->ctx, max_version)))
+    if (!SSL_CTX_set_min_proto_version(conn->ctx, version) || !SSL_CTX_set_max_proto_version(conn->ctx, max_version))
 	return conn_connect_fail(conn);
 
     if (conn_apply_tls_options(conn)) {

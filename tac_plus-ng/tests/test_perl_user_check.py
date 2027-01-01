@@ -36,6 +36,8 @@ BACKENDS = (
     ("mavis_tacplus_radius.pl", {"RADIUS_DICTIONARY": os.devnull}, "@"),
     ("mavis_tacplus_opie.pl", {}, "@"),
 )
+# no code directory: mavis_tacplus_sms.pl refuses /dev/null and makes no /tmp/sms-otp at its end
+SMS_ENV = {"SMS_OTP_DIR": os.devnull}
 
 
 def answer(script, env, user, lib=LIB, tactype="AUTH", program=PERL):
@@ -68,12 +70,12 @@ class PerlUserCheck(unittest.TestCase):
         """mavis_tacplus_sms.pl: the password of AUTH still has the PIN, so no other module may check it."""
         for tactype, expected in (("AUTH", ("NAK", "0")), ("CHAL", ("NFD", "16"))):
             with self.subTest(tactype):
-                av, result, err = answer("mavis_tacplus_sms.pl", {}, "@", tactype=tactype)
+                av, result, err = answer("mavis_tacplus_sms.pl", SMS_ENV, "@", tactype=tactype)
                 self.assertEqual((av.get("6"), result), expected, (av, err))
 
     def test_sms_info_keeps_the_result(self):
         """mavis_tacplus_sms.pl does not answer INFO: it gives it on with the earlier result, also for such a name."""
-        av, result, err = answer("mavis_tacplus_sms.pl", {}, "@", tactype="INFO")
+        av, result, err = answer("mavis_tacplus_sms.pl", SMS_ENV, "@", tactype="INFO")
         self.assertEqual((av.get("6"), result), ("ACK", "16"), (av, err))
 
 
@@ -86,7 +88,7 @@ MISSING = (
     ("mavis_tacplus_passwd.pl", {}, ("AUTH", "CHPW")),
     ("mavis_tacplus_radius.pl", {"RADIUS_DICTIONARY": os.devnull}, ("AUTH",)),
     ("mavis_tacplus_opie.pl", {}, ("AUTH", "CHPW")),
-    ("mavis_tacplus_sms.pl", {}, ("AUTH",)),
+    ("mavis_tacplus_sms.pl", SMS_ENV, ("AUTH",)),
     ("mavis_tacplus_shadow.pl", {"SHADOWFILE": os.devnull}, ("AUTH", "CHPW")),
     ("mavis_tacplus-ng-demo-database.pl", {}, ("AUTH", "CHPW")),
     ("mavis_tacplus-ng-demo-host.pl", {}, ()),

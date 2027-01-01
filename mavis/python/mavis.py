@@ -96,9 +96,16 @@ MAVIS_FINAL_DEFERRED = 4
 MAVIS_IGNORE = 2
 MAVIS_INIT_ERR = 1
 MAVIS_INIT_OK = 0
+MAVIS_NODUMP_ENV = "MAVIS_NODUMP"
 MAVIS_TIMEOUT = 3
 
 import sys, os, re
+
+# set by the external modules without "coredump directory": not dumpable, as the C back-ends (needs ctypes)
+if MAVIS_NODUMP_ENV in os.environ and sys.platform.startswith("linux"):
+	import ctypes
+	if ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0):  # PR_SET_DUMPABLE
+		raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE)")
 
 # the daemon gives the bytes of the client, which need not be UTF-8: each value keeps them, and the answer gives them back.
 # UTF-8 also with another locale or PYTHONIOENCODING: LDAP strings are UTF-8, and is_utf8() needs it.

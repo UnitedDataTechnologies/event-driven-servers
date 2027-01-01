@@ -20,6 +20,8 @@
  *   monotonic-offset: while it exists, clock_gettime(CLOCK_MONOTONIC) adds the seconds in it (the DTLS cookie key)
  *   monotonic-at: while it exists, clock_gettime(CLOCK_MONOTONIC) gives the time in it (seconds with up to 9
  *       decimals), and monotonic-offset does not apply
+ *   realtime-at: while it exists, gettimeofday() gives the time in it (microseconds since the epoch): the clock of the
+ *       timers and of io_now stands still
  *   fail-sendto-N: each sendto() to IP port N fails with EACCES and creates "sendto-failed"
  *   fail-rename-taint: while it exists, renameat() to a name that ends in ".t" (a tacinfo_cache taint file) fails with
  *       ENOSPC; if the file holds a directory path, only for a directory descriptor of that path; the hook writes the
@@ -62,6 +64,8 @@
  *   pause-report: the next text with "not written at exit" on stderr creates "report-paused" and waits up to 60 s
  *       for "report-go" (stdio does not call write() through the PLT: the hook takes the fprintf() family; it reads
  *       the text only while "drain-poll" exists)
+ *   fail-read-count: while it exists, read() of a cache file "xx/<32 hex digits>" fails with EIO
+ *   fail-read-count-once: the next read() of such a file fails with EIO
  *   go-on-lock-busy: the next lock request that fails because another process holds the lock creates "go"
  * Without a file of the test, a lock request (F_SETLK, F_OFD_SETLK) that fails because another process holds the lock
  * writes the pid to "lock-busy"; the next write lock of that process on the same byte writes the pid to
@@ -80,6 +84,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -231,7 +236,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 // write() runs in signal handlers (catchterm() of spawnd): resolve and format before, and keep that path async-signal-safe
 static ssize_t (*real_write)(int, const void *, size_t);
 static int (*real_close)(int);
-static char write_dir[4000], offset_path[4096], close_path[4096], at_path[4096];
+static char write_dir[4000], offset_path[4096], close_path[4096], at_path[4096], realtime_path[4096];
 
 __attribute__((constructor)) static void write_hook_init(void)
 {
@@ -243,6 +248,7 @@ __attribute__((constructor)) static void write_hook_init(void)
 	snprintf(offset_path, sizeof(offset_path), "%s/monotonic-offset", dir);
 	snprintf(close_path, sizeof(close_path), "%s/fail-close-cache", dir);
 	snprintf(at_path, sizeof(at_path), "%s/monotonic-at", dir);
+	snprintf(realtime_path, sizeof(realtime_path), "%s/realtime-at", dir);
     }
 }
 
@@ -449,6 +455,28 @@ int clock_gettime(clockid_t id, struct timespec *ts)
 	for (long i = 0; i < n && text[i] >= '0' && text[i] <= '9'; i++)
 	    offset = offset * 10 + text[i] - '0';
 	ts->tv_sec += offset;
+    }
+    errno = e;
+    return result;
+}
+
+// Raw system calls only, as clock_gettime(); the type of tz as in glibc 2.31 and later
+int gettimeofday(struct timeval *restrict tv, void *restrict tz)
+{
+    int result = (int) syscall(SYS_gettimeofday, tv, tz);
+    if (result || !*realtime_path)
+	return result;
+    int e = errno;
+    char text[32];
+    long fd = syscall(SYS_openat, AT_FDCWD, realtime_path, O_RDONLY);
+    if (fd > -1) {
+	long n = syscall(SYS_read, fd, text, sizeof(text));
+	syscall(SYS_close, fd);
+	long long usec = 0;
+	for (long i = 0; i < n && text[i] >= '0' && text[i] <= '9'; i++)
+	    usec = usec * 10 + text[i] - '0';
+	tv->tv_sec = (time_t) (usec / 1000000);
+	tv->tv_usec = (suseconds_t) (usec % 1000000);
     }
     errno = e;
     return result;
@@ -903,5 +931,47 @@ int fcntl64(int fd, int cmd, ...)
     void *arg = va_arg(ap, void *);
     va_end(ap);
     return fcntl_hooked("fcntl64", fd, cmd, arg, 1);
+}
+#endif
+
+// fd is a cache file "xx/<32 hex digits>" (not a temporary file)
+static int cache_file(int fd)
+{
+    char fd_path[64], name[4096];
+    snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+    ssize_t l = readlink(fd_path, name, sizeof(name) - 1);
+    if (l < 36)
+	return 0;
+    name[l] = 0;
+    const char *slash = name + l - 33;
+    return *slash == '/' && slash[-3] == '/' && strspn(slash + 1, "0123456789abcdef") == 32;
+}
+
+static int read_fails(int fd)
+{
+    if (getenv("TACTEST_SPAWND_HOOK") && cache_file(fd)
+	&& (armed("fail-read-count", NULL, 0) || take(getenv("TACTEST_SPAWND_HOOK"), "fail-read-count-once"))) {
+	errno = EIO;
+	return 1;
+    }
+    return 0;
+}
+
+ssize_t read(int fd, void *buf, size_t len)
+{
+    static ssize_t (*real)(int, void *, size_t);
+    if (!real)
+	real = (ssize_t (*)(int, void *, size_t)) dlsym(RTLD_NEXT, "read");
+    return read_fails(fd) ? -1 : real(fd, buf, len);
+}
+
+#ifdef __GLIBC__
+// _FORTIFY_SOURCE makes read() of the daemon a call of __read_chk()
+ssize_t __read_chk(int fd, void *buf, size_t len, size_t size)
+{
+    static ssize_t (*real)(int, void *, size_t, size_t);
+    if (!real)
+	real = (ssize_t (*)(int, void *, size_t, size_t)) dlsym(RTLD_NEXT, "__read_chk");
+    return read_fails(fd) ? -1 : real(fd, buf, len, size);
 }
 #endif

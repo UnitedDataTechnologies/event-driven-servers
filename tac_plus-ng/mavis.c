@@ -243,6 +243,7 @@ static void mavis_switch(tac_session *session, av_ctx *avc, int result)
 	report(session, LOG_INFO_MAVIS, ~0, "auth_mavis: giving up (%s)", session->username.txt);
 	io_sched_pop(session->ctx->io, session);
 	session->mavis_pending = 0;
+	session->mavis_noanswer = 1;
 	// the backend can have changed the password, but did not confirm the change
 	if (!strcmp(session->mavis_data->mavistype, AV_V_TACTYPE_CHPW)) {
 	    mavis_uncache_user(session);
@@ -524,7 +525,7 @@ void mavis_lookup(tac_session *session, void (*f)(tac_session *), const char *co
     if (result == MAVIS_IGNORE) {
 	// no answer, so no permit: also not from a password in the cache
 	session->mavisauth_res = S_deny;
-	session->mavis_unsent = 1;
+	session->mavis_noanswer = 1;
 	result = MAVIS_DOWN;
     }
 
@@ -1168,6 +1169,9 @@ void mavis_ctx_lookup(struct context *ctx, void (*f)(struct context *), const ch
 #endif
 
     dump_av_pairs(&session, avc, ">>> sent host");
+    // only an ACK of this HOST lookup permits: no answer refuses the device, also after a permit of an earlier lookup
+    if (strcmp(type, AV_V_TACTYPE_CRL))	// a CRL answer does not change the device
+	ctx->mavis_result = S_deny;
     int result = mavis_send_fitting(mcx, &avc, &session, "host", ctx->device_addr_ascii.txt);
     // MAVIS_IGNORE: no module sent the request, so no answer comes; the device is refused
     if (result == MAVIS_IGNORE) {
@@ -1203,7 +1207,6 @@ static void mavis_ctx_lookup_final(struct context *ctx, av_ctx *avc)
 	       ctx->mavis_latency);
 	return;
     }
-    ctx->mavis_result = S_deny;
     if (valid && !strcmp(result, AV_V_RESULT_OK)) {
 
 	char *profile = av_get(avc, AV_A_TACPROFILE);
@@ -1273,8 +1276,10 @@ static void mavis_dacl_switch(tac_session *session, av_ctx *avc, int result)
     }
 }
 
-static void mavis_dacl_callback(tac_session *session)
+// the modules call it as void (*)(void *)
+static void mavis_dacl_callback(void *arg)
 {
+    tac_session *session = arg;
     av_ctx *avc = NULL;
     int rc = mavis_recv(session->mavis_data->mcx, &avc, session);
     mavis_dacl_switch(session, avc, rc);

@@ -12,7 +12,7 @@ import sys
 import unittest
 from unittest import mock
 
-from tactest import LINUX, DaemonTestCase, config, cpu_bound_connection, daemon, prefix
+from tactest import LINUX, DaemonTestCase, config, cpu_bound_connection, cpu_seconds, daemon, prefix
 
 SIZE = 16 * 1024 * 1024
 STACK = 8 * 1024 * 1024
@@ -22,7 +22,6 @@ DEBUG_MAVIS = 1 << 19
 OFF_LINUX_WAIT = 60
 # one MAVIS child for all requests
 ONE_CHILD = "\t\tchilds min = 1\n\t\tchilds max = 1\n"
-SCHEDSTAT = LINUX and os.path.exists("/proc/self/schedstat")
 # a state file for each daemon: a child reads it when it starts
 STATE = itertools.count()
 
@@ -58,13 +57,6 @@ for line in sys.stdin.buffer:
     sys.stdout.buffer.write(b"".join(b"%s %s\n" % kv for kv in av.items()) + b"=0\n")
     sys.stdout.buffer.flush()
 """
-
-
-def run_time(d):
-    """The CPU time of the worker in s, to the ns (Linux). The external module runs in its main thread."""
-    (pid,) = d.workers()
-    with open("/proc/%d/schedstat" % pid) as f:
-        return int(f.read().split()[0]) / 1e9
 
 
 def profile_line(size):
@@ -134,16 +126,17 @@ class LargeBackendValues(Backend, DaemonTestCase):
         self.login(d)
         self.assertTrue(profile_line(SIZE) in self.stderr(d), "no debug line with the whole profile")
 
-    @unittest.skipUnless(SCHEDSTAT, "CPU time from /proc/<pid>/schedstat")
+    @unittest.skipUnless(LINUX, "CPU time of the worker")
     def test_cpu_time_of_the_debug_output_grows_linearly(self):
         """8 times the profile takes less than 20 times the CPU time of the worker (linear work: about 8 times).
 
         A search through the whole answer at each read from the back-end took 25 to 37 times.
         """
         def cpu(d, size):
-            offset, before = os.path.getsize(d.stderr_path), run_time(d)
+            (worker,) = d.workers()
+            offset, before = daemon.line_end(d.stderr_path), cpu_seconds(worker)
             self.login(d)
-            used = run_time(d) - before
+            used = cpu_seconds(worker) - before
             self.assertTrue(profile_line(size) in self.stderr(d, offset), "no debug line with the profile")
             return used
 
@@ -152,8 +145,6 @@ class LargeBackendValues(Backend, DaemonTestCase):
         for d in small, large:
             with self.connection(d) as c:
                 c.author("alice", ["service=shell", "cmd="])
-            if not run_time(d):
-                self.skipTest("no CPU time in /proc/<pid>/schedstat")
         # the least disturbed of 3 logins
         t_small = min(cpu(small, SIZE // 8) for _ in range(3))
         t_large = cpu(large, SIZE)
