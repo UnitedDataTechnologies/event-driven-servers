@@ -9,20 +9,20 @@ the password.
 
 import os
 import re
-import shutil
 import signal
+import socket
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
-from unittest import mock
 
-from tactest import LINUX, DaemonTestCase, Stub, features, needs_loopback_net, tacacs
+from tactest import LINUX, DaemonTestCase, Stub, features, needs_loopback_net, radius, tacacs, tls
 from tactest.daemon import sigstop
-from test_authen import build_failing_mem_alloc
+from tactest.failing_alloc import FailingAlloc
 from test_mavis_refused_answer import BACKEND, Peer, built
 from test_radius import DICTIONARY, SECRET
+from test_shadowmavis import sha512
+from test_tls import TLS_REALM, TlsTestCase, wait_for
 
 PASSWORD = "Qx7mZp2Kd9LwR4tVy8NcB3hJ5gFe1sAa"
 # the password above, crypt(3) SHA-512: the configuration holds no copy of it
@@ -30,6 +30,7 @@ PASSWORD_CRYPT = "$$6$$tactestsalt$$QlYgLtuidkP12O.p29VeMPevmUZk495Q.I0fbjR4xnrd
 NEW_PASSWORD = "Dq7Qzy6jjKnNX0CPg4dDUPfLtOYwVm3o"
 WRONG_PASSWORD = "Wz3Hq8Lk2Np6Rt9Vx4Bc7Df1Gh5Jm0Ks"
 NAS = "127.0.0.6"
+SHA512_CRYPT = re.compile(rb"\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}")
 SCAN_TIMEOUT = 5.0
 DEBUG_ACL = 1 << 9
 
@@ -38,6 +39,11 @@ def copies(pid, *passwords):
     """[(password, address)] for each copy of the last 16 bytes of a password (str or bytes) in the writable memory of pid."""
     needles = {(p if isinstance(p, bytes) else p.encode())[-16:]: p for p in passwords}
     pattern = re.compile(b"|".join(re.escape(n) for n in needles))
+    return [(needles[match], address) for match, address in scan(pid, pattern)]
+
+
+def scan(pid, pattern):
+    """[(match, address)] for each match of the bytes pattern in the writable memory of pid."""
     found = []
     # stopped, the process cannot unmap a region between the read of its maps and the read of the region
     sigstop(pid)
@@ -56,7 +62,7 @@ def copies(pid, *passwords):
                 data = mem.read(end - start)
                 # a scan with a gap would find nothing there
                 assert len(data) == end - start, line
-                found += [(needles[m.group()], hex(start + m.start())) for m in pattern.finditer(data)]
+                found += [(m.group(), hex(start + m.start())) for m in pattern.finditer(data)]
     finally:
         os.kill(pid, signal.SIGCONT)
     return found
@@ -66,10 +72,14 @@ def copies(pid, *passwords):
 class PasswordCopiesCase(DaemonTestCase):
     """Login helpers; a subclass has the configuration and the tests."""
 
-    def assert_no_copies(self, d=None, passwords=(PASSWORD, NEW_PASSWORD, WRONG_PASSWORD)):
-        """The worker erases each password when the session ends; the end of the session follows the close."""
+    def assert_no_copies(self, d=None, passwords=(PASSWORD, NEW_PASSWORD, WRONG_PASSWORD), timeout=SCAN_TIMEOUT):
+        """The worker erases each password when the session ends; the end of the session follows the close.
+
+        timeout=0: one scan, for a state that is final: after a final reply (the worker erases its own copies before it
+        sends the reply), or after the worker counts the connection no more.
+        """
         (pid,) = (d or self.daemon).workers()
-        deadline = time.monotonic() + SCAN_TIMEOUT
+        deadline = time.monotonic() + timeout
         while (found := copies(pid, *passwords)) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual(found, [])
@@ -142,6 +152,20 @@ class LocalUser(PasswordCopiesCase):
                 with self.connect() as c:
                     self.assertEqual(c.pap(user, PASSWORD, **kw).status_name, "ERROR")
                 self.assert_no_copies()
+
+    def test_packet_cut_off_by_the_close(self):
+        """The client closes the connection inside a packet: the end of the connection erases the bytes read so far."""
+        start = tacacs.Packet.authen_start(user="alice", authen_type=tacacs.AUTHEN_TYPE_PAP, data=PASSWORD,
+                                           flags=tacacs.FLAG_UNENCRYPTED)
+        with self.connect() as c:
+            c.send_raw(start.encode("", length=len(start.body) + 100))
+            c.sock.shutdown(socket.SHUT_WR)
+            # the daemon closes its end in cleanup(); the erase follows in context_free()
+            try:
+                self.assertEqual(c.sock.recv(1), b"")
+            except ConnectionResetError:
+                pass
+        self.assert_no_copies()
 
     def test_ascii_login(self):
         """The password is in a CONTINUE packet; the first password is wrong."""
@@ -229,6 +253,19 @@ class MavisUser(PasswordCopiesCase):
             with self.subTest(user=user, password=password), d.connect() as c:
                 self.assertEqual(c.pap(user, password).status_name, status)
         self.assert_no_copies(d)
+
+    @unittest.skipUnless(sha512("x", "$6$tactest$").startswith("$6$"), "the crypt() of the C library has no SHA-512")
+    def test_cache_keeps_a_sha512_hash(self):
+        """mavis_lookup_final() keeps a crypt() hash with a "$6$" salt of the password for "mavis cache timeout"."""
+        d = self.start("\tmavis cache timeout = 120\n")
+        for password, status in ((PASSWORD, "PASS"), (PASSWORD, "PASS"), (WRONG_PASSWORD, "FAIL")):
+            with self.subTest(password=password), d.connect() as c:
+                self.assertEqual(c.pap("bob", password).status_name, status)
+        self.assertEqual([e["type"] for e in Stub(d).requests()], ["AUTH"], "the cache did not answer")
+        self.assert_no_copies(d)
+        (pid,) = d.workers()
+        hashes = {h.decode() for h, _ in scan(pid, SHA512_CRYPT)}
+        self.assertTrue([h for h in hashes if sha512(PASSWORD, h[:20]) == h], hashes)
 
     def assert_script_set(self, debug=None):
         d = self.start(script='\t\tscript in { if ($$PASSWORD =~ /^(.*)$$/) set $$PASSWORD = "$$1" }', debug=debug)
@@ -384,20 +421,94 @@ class EchoBackend(PasswordCopiesCase):
         self.assert_login(Peer(self).module())
 
 
-@unittest.skipUnless(LINUX, "LD_PRELOAD of a Linux build")
+class TlsRecordsCase(TlsTestCase, PasswordCopiesCase):
+    """OpenSSL decrypts each record in place in its read buffer; SSL_OP_CLEANSE_PLAINTEXT erases the plaintext after the read."""
+
+    BODY = TLS_REALM + """
+	include = "%s"
+	device certnas.tactest {
+	}
+	user alice {
+		password login = crypt %s
+		password pap = login
+	}
+	ruleset { rule { script { permit } } }
+""" % (DICTIONARY, PASSWORD_CRYPT)
+
+    def radius_pap(self, c):
+        """An Access-Accept for alice; returns the User-Password. RADIUS/1.0 over TLS and DTLS hides the password with a known secret."""
+        req = radius.Packet(radius.ACCESS_REQUEST)
+        hidden = radius.encrypt_password(PASSWORD, c.secret, req.authenticator)
+        req.attributes = [(radius.USER_NAME, b"alice"), (radius.USER_PASSWORD, hidden)]
+        self.assertEqual(c.exchange(req).code_name, "Access-Accept")
+        return hidden
+
+
+class TlsRecords(TlsRecordsCase):
+    LISTEN = {"tls": "tls = yes"}
+
+    def assert_no_copies_after_ssl_free(self, passwords):
+        """The worker counts the connection until after SSL_free() (main.c)."""
+        (pid,) = self.daemon.workers()
+        self.assertTrue(wait_for(lambda: self.daemon.users(pid) == 0, SCAN_TIMEOUT), "the worker keeps the connection")
+        self.assert_no_copies(passwords=passwords, timeout=0)
+
+    # the first scan comes with the connection open, before SSL_free(); the worker erases its own copies before the reply
+    def test_tacacs(self):
+        """RFC 9887: no obfuscation, the record has the password in clear text."""
+        with self.connect_tls() as c:
+            self.assertEqual(c.pap("alice", PASSWORD).status_name, "PASS")
+            self.assert_no_copies(passwords=(PASSWORD,), timeout=0)
+        self.assert_no_copies_after_ssl_free((PASSWORD,))
+
+    def test_radius(self):
+        with self.radius("radsec", listener="tls", tls=self.context("certnas")) as c:
+            hidden = self.radius_pap(c)
+            self.assert_no_copies(passwords=(PASSWORD, hidden), timeout=0)
+        self.assert_no_copies_after_ssl_free((PASSWORD, hidden))
+
+
+class DtlsRecords(TlsRecordsCase):
+    UDP = True
+    LISTEN = {"dtls": "protocol = UDP tls = yes aaa.protocol = radius.dtls"}
+    VERSION = "-dtls1_2"    # the s_client option
+
+    @classmethod
+    def setUpClass(cls):
+        if not tls.dtls_client_available(cls.VERSION):
+            raise unittest.SkipTest("openssl s_client has no %s or no -bind" % cls.VERSION)
+        super().setUpClass()
+
+    def test_radius_dtls(self):
+        """The session stays open: s_client ends without a close_notify. The erase follows the read of the record."""
+        sock = tls.DtlsSocket((self.daemon.address, self.daemon.ports["dtls"]), self.ca.cert, self.certs["certnas"], timeout=10.0,
+                              version=self.VERSION)
+        with self.radius("radius/dtls", listener="dtls", sock=sock, timeout=10.0) as c:
+            hidden = self.radius_pap(c)
+            self.assert_no_copies(passwords=(PASSWORD, hidden), timeout=0)
+
+
+class Dtls13Records(DtlsRecords):
+    """DTLS 1.3 (RFC 9147) has a record format of its own; OpenSSL has it from 4.1 on."""
+
+    VERSION = "-dtls1_3"
+
+    @classmethod
+    def setUpClass(cls):
+        if "dtls1.3" not in features():
+            raise unittest.SkipTest("tac_plus-ng built without DTLS 1.3 (OpenSSL 4.1 or later)")
+        super().setUpClass()
+
+
 class WipeRecordWithoutMemory(DaemonTestCase):
-    """Without memory for the erase record of a password copy, the worker stops with EX_OSERR, not with SIGSEGV."""
+    """Without memory for the erase record of a password copy, the worker exits with EX_OSERR; a new worker serves."""
 
     CONFIG = None
 
     def test_pap(self):
-        tmp = tempfile.mkdtemp(prefix="tactest-mem-alloc-")
-        self.addCleanup(shutil.rmtree, tmp, True)
-        env = build_failing_mem_alloc(tmp, size=16, arm=True)      # sizeof(struct wipe_span)
-        if not env:
-            self.skipTest("no C compiler for the LD_PRELOAD wrapper")
-        count, arm = env["FAIL_MEM_ALLOC_COUNT"], env["FAIL_MEM_ALLOC_ARM"]
-        with mock.patch.dict(os.environ, env):
+        alloc = FailingAlloc("calloc", 16, nth=2)      # sizeof(struct wipe_span); the 1st is the memlist_t of the session memory
+        self.addCleanup(alloc.remove)
+        with alloc.environ():
             d = self.start_daemon("""
 	user alice {
 		password login = crypt %s
@@ -405,18 +516,17 @@ class WipeRecordWithoutMemory(DaemonTestCase):
 	}
 	ruleset { rule { script { permit } } }
 """ % PASSWORD_CRYPT)
-        (worker,) = d.workers()
-        open(arm, "w").close()
+        with self.connect(daemon=d) as c:
+            self.assertEqual(c.pap("alice", PASSWORD).status_name, "PASS")     # the worker has read its configuration
+        alloc.arm()
         with self.connect(daemon=d) as c, self.assertRaises(tacacs.Closed):
             c.pap("alice", PASSWORD)
-        deadline = time.monotonic() + 5
-        while worker in d.workers() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertNotIn(worker, d.workers())
-        d.baseline.forget(worker)       # the crash detectors still see a SIGSEGV
-        self.assertEqual(os.path.getsize(count), 1, "the wrapper did not fail the allocation")
+        pid = alloc.failed()
+        d.baseline.forget(pid)
+        self.assertEqual(alloc.exit_code(pid), os.EX_OSERR)
         with self.connect(daemon=d) as c:
             self.assertEqual(c.pap("alice", PASSWORD).status_name, "PASS")
+        self.assertNotIn(pid, d.workers())
 
 
 if __name__ == "__main__":

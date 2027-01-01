@@ -6,7 +6,7 @@ E = $(INSTALLROOT)$(LIBARCHDIR_DEST)/mavis/extra
 all: $(S)
 
 $(S): ../../spawnd/extra/etc_init.d_spawnd
-	sed 's/spawnd/ftpd/g'< $^ > $@
+	sed -e 's/spawnd/ftpd/g' -e 's/^CAPS=.*/CAPS=all/'< $^ > $@
 
 $(E)/$(S): $(S) | $(E)
 	$(INSTALL) -m 0755 $^ $@

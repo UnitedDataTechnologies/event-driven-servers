@@ -102,6 +102,7 @@ BEGIN {
 		MAVIS_IGNORE
 		MAVIS_INIT_ERR
 		MAVIS_INIT_OK
+		MAVIS_NODUMP_ENV
 		MAVIS_TIMEOUT
 
 		quote_list
@@ -199,6 +200,7 @@ use constant MAVIS_FINAL_DEFERRED => 4;
 use constant MAVIS_IGNORE => 2;
 use constant MAVIS_INIT_ERR => 1;
 use constant MAVIS_INIT_OK => 0;
+use constant MAVIS_NODUMP_ENV => "MAVIS_NODUMP";
 use constant MAVIS_TIMEOUT => 3;
 
 

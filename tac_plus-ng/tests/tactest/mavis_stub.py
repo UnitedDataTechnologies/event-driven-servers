@@ -83,6 +83,8 @@ State, all keys optional:
   env           names of environment variables that the stub writes into
                 each journal entry as "env": {name: value or null}; for
                 test-only variables (Stub.module(setenv=...)), never a password
+  dumpable      true: the stub writes its PR_GET_DUMPABLE value (Linux) into
+                each journal entry as "dumpable"
 
 Without a forced result: an unknown user is NOTFOUND; INFO is ACK with
 the user's attributes; CHAL is ACK with them and the user's "challenge"
@@ -266,6 +268,9 @@ def serve(libdir):
             entry["new_password"] = new_ok
         if state.get("env"):
             entry["env"] = {name: os.environ.get(name) for name in state["env"]}
+        if state.get("dumpable"):
+            import ctypes
+            entry["dumpable"] = ctypes.CDLL(None).prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
         os.write(journal, (json.dumps(entry) + "\n").encode())
         if dying:
             os._exit(0)

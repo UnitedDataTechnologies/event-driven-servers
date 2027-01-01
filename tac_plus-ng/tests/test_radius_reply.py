@@ -119,7 +119,7 @@ class ReplyAttributes(DaemonTestCase):
         self.assertEqual((r.code_name, r.get(radius.STATE)), ("Access-Reject", []), r)
 
     def test_access_log_shows_the_reject(self):
-        off = self.daemon.log_size("result")
+        off = self.daemon.log_end("result")
         self.radius(SECRET).access_request("overfull", "pw", message_authenticator=True)
         self.assertIn(" overfull deny denied by user profile []\n", self.daemon.wait_log("result", "overfull", offset=off))
 
@@ -227,7 +227,7 @@ class ProxyStateEcho(DaemonTestCase):
 
     def test_no_room_for_a_dacl_entry_rejects(self):
         """One byte less: no ACE fits the page, and the reply is an Access-Reject, not a Challenge without an ACE."""
-        off = self.daemon.log_size("result")
+        off = self.daemon.log_end("result")
         r, states = self.dacl_page(ROOM - 260)
         self.assert_echo(r, "Access-Reject", states)
         self.assertEqual(dacl_pairs(r), [])
@@ -235,7 +235,7 @@ class ProxyStateEcho(DaemonTestCase):
 
     def test_no_room_for_the_proxy_state_rejects(self):
         """The profile fills the Access-Accept: the reply is an Access-Reject with the Proxy-State."""
-        off = self.daemon.log_size("result")
+        off = self.daemon.log_end("result")
         r = self.radius(SECRET).access_request("full", "pw", self.proxy(), message_authenticator=True)
         self.assert_echo(r, "Access-Reject")
         self.assertEqual(r.get(CLASS), [])
@@ -273,7 +273,7 @@ class ZeroLengthAttributeDump(DaemonTestCase):
     UDP = True
 
     def test_last_attribute_of_zero_length(self):
-        off = self.daemon.log_size("radargs")
+        off = self.daemon.log_end("radargs")
         c = self.radius(SECRET, source=NAS)
         req = radius.Packet(radius.ACCESS_REQUEST)
         # the Message-Authenticator goes first, so that the attribute of zero length is the last one

@@ -599,7 +599,8 @@ static int query_mavis_auth_login(tac_session *session, void (*f)(tac_session *)
 	mavis_lookup(session, f, AV_V_TACTYPE_AUTH, PW_LOGIN);
 	return 1;
     }
-    if (session->password_expiry > -1) {
+    // the MAVIS_PARSE_ERROR message stays
+    if (session->password_expiry > -1 && !session->bad_backend_data) {
 	char *m = NULL;
 	size_t m_len = 0;
 	if (io_now.tv_sec > session->password_expiry)
@@ -677,11 +678,15 @@ static int query_mavis_mschap_login(tac_session *session, void (*f)(tac_session 
 
 static int query_mavis_mfa(tac_session *session, void (*f)(tac_session *))
 {
-    int res = !session->flag_mavis_mfa && session->user;
+    if (session->flag_mavis_mfa)
+	return 0;
     session->flag_mavis_mfa = 1;
-    if (res)
-	mavis_lookup(session, f, AV_V_TACTYPE_MFA, PW_LOGIN);
-    return res;
+    // only the answer to this request counts: no answer leaves S_unknown
+    session->mavisauth_res = S_unknown;
+    if (!session->user)
+	return 0;
+    mavis_lookup(session, f, AV_V_TACTYPE_MFA, PW_LOGIN);
+    return 1;
 }
 
 int query_mavis_info(tac_session *session, void (*f)(tac_session *), enum pw_ix pw_ix)
@@ -837,34 +842,11 @@ static void chap_helper(tac_session *session, enum token *res, enum hint_enum *h
 static void do_mfa(tac_session * session);
 static void do_rad_mfa(tac_session * session);
 
-struct wipe_span {
-    void *p;
-    size_t len;
-};
-
-static void wipe_span(void *p)
-{
-    struct wipe_span *w = p;
-    memwipe(w->p, w->len);
-}
-
-// Packet data can hold a password, also after a NUL: the session erases all len bytes when it ends.
-static void wipe_at_end(tac_session *session, void *p, size_t len)
-{
-    struct wipe_span *w = mem_alloc(session->mem, sizeof(struct wipe_span));
-    if (!w) {
-	report(session, LOG_ERR, ~0, "mem_alloc (%s:%d)", __FILE__, __LINE__);
-	tac_exit(EX_OSERR);
-    }
-    w->p = p;
-    w->len = len;
-    mem_add_free(session->mem, wipe_span, w);
-}
-
+// A copy of packet data can hold a password, also after a NUL: the session erases all len bytes when it ends.
 static void *mem_copy_wiped(tac_session *session, void *p, size_t len)
 {
     void *c = mem_copy(session->mem, p, len);
-    wipe_at_end(session, c, len);
+    mem_add_wipe(session->mem, c, len);
     return c;
 }
 
@@ -947,13 +929,30 @@ static int init_rad_mfa_eap(tac_session *session, enum token *res, char *info, e
 }
 #endif
 
+// only an ACK of the MFA request permits
+static enum token mfa_result(tac_session *session, enum hint_enum *hint)
+{
+    switch (session->mavisauth_res) {
+    case S_permit:
+	*hint = session->mfa_hint;
+	return S_permit;
+    case S_error:
+	*hint = hint_backend_error;
+	return S_error;
+    default:
+	*hint = session->bad_backend_data ? hint_denied : hint_failed;	// a regex match error logs "denied", as report_auth() does
+	return S_deny;
+    }
+}
+
 static void do_mfa(tac_session *session)
 {
     if (query_mavis_mfa(session, do_mfa))
 	return;
 
-    enum token res = session->mavisauth_res;
-    report_auth(session, session->mfa_info, session->mfa_hint, res);
+    enum hint_enum hint;
+    enum token res = mfa_result(session, &hint);
+    report_auth(session, session->mfa_info, hint, res);
 
     // the saved message and data are for a PASS
     if (res != S_permit)
@@ -968,8 +967,9 @@ static void do_rad_mfa(tac_session *session)
     if (query_mavis_mfa(session, do_rad_mfa))
 	return;
 
-    enum token res = session->mavisauth_res;
-    report_auth(session, session->mfa_info, session->mfa_hint, res);
+    enum hint_enum hint;
+    enum token res = mfa_result(session, &hint);
+    report_auth(session, session->mfa_info, hint, res);
 
     rad_send_authen_reply(session, RAD_SYM_TO_CODE(res), res == S_permit ? session->mfa_msg : NULL);
 }
@@ -1633,7 +1633,7 @@ static void session_new_username(tac_session *session, char *txt, size_t len)
     session->flag_mavis_mfa = BISTATE_NO;
     session->want_mfa = BISTATE_NO;
     session->mavisauth_res = S_unknown;
-    session->mavis_unsent = BISTATE_NO;
+    session->mavis_noanswer = BISTATE_NO;
     session->mavis_latency = 0;
     session->bad_backend_data = BISTATE_NO;
     for (size_t i = 0; i < sizeof(session->mavis_custom_attr) / sizeof(session->mavis_custom_attr[0]); i++)
@@ -2007,20 +2007,24 @@ static void do_enable(tac_session *session)
 
     // without a user name, or with a placeholder name, there is no user to find
     int unknown_user = !session->user && session->username.txt[0] && !placeholder;
-    // a user lookup that was not sent is not "user not found": the device enable password does not apply
-    if (unknown_user && session->mavis_unsent) {
+    // a lookup without an answer is not "user not found": the device enable password does not apply
+    if (unknown_user && session->mavis_noanswer) {
 	authen_final(session, S_deny, info, hint_backend_error, eval_log_format(session, session->ctx, NULL, li_permission_denied, io_now.tv_sec, NULL), 0, NULL, 0);
 	return;
     }
+    // a back-end error is not "user not found" either, unless the device falls back (as in do_author())
+    if (unknown_user && session->ctx->host->authfallback != TRISTATE_YES && refuse_backend_error(session, session->mavisauth_res, info, hint_backend_error))
+	return;
 
     if (!session->enable)
 	cfg_get_enable(session, &session->enable);
     if (refuse_error_password(session, info, session->enable))
 	return;
 
-    if (session->enable && session->enable_getuser && (session->enable->type == S_permit))
+    if (session->enable && session->enable_getuser && (session->enable->type == S_permit)) {
 	res = S_permit;
-    else {
+	hint = hint_permitted;
+    } else {
 	if (session->user && session->enable && (session->enable->type == S_login)) {
 	    session->authfn = do_enable_login;
 	    session->flag_mavis_auth = 0;
@@ -2062,6 +2066,13 @@ static void do_ascii_login(tac_session *session)
 	session->msg.txt = eval_log_format(session, session->ctx, NULL, li_username, io_now.tv_sec, &session->msg.len);
 	send_authen_reply(session, TAC_PLUS_AUTHEN_STATUS_GETUSER, set_welcome_banner(session, li_user_access_verification), 0, NULL, 0, 0);
 	str_set(&session->msg, NULL, 0);
+	return;
+    }
+
+    // malformed data in the INFO or AUTH answer: no password can pass, the client gets MAVIS_PARSE_ERROR at once
+    if (session->bad_backend_data) {
+	report_auth(session, info, hint_failed, S_deny);
+	send_authen_reply(session, TAC_PLUS_AUTHEN_STATUS_FAIL, session->user_msg.txt, 0, NULL, 0, 0);
 	return;
     }
 
@@ -3066,10 +3077,8 @@ void authen(tac_session *session, tac_pak_hdr *hdr)
 	if (data_len) {
 	    size_t l = strlen(t) + data_len + 4;
 	    char *tmp = mem_alloc(session->mem, l);
-	    if (tmp) {
-		snprintf(tmp, l, "%s (%.*s)", t, data_len, (char *) cont + TAC_AUTHEN_CONT_FIXED_FIELDS_SIZE + ntohs(cont->user_msg_len));
-		t = tmp;
-	    }
+	    snprintf(tmp, l, "%s (%.*s)", t, data_len, (char *) cont + TAC_AUTHEN_CONT_FIXED_FIELDS_SIZE + ntohs(cont->user_msg_len));
+	    t = tmp;
 	}
 	report_auth(session, t, hint_abort, S_deny);
 	cleanup_session(session, 0);
@@ -3335,7 +3344,7 @@ static void do_radius_login(tac_session *session)
 	else if (pw_res > 0)
 	    hint = hint_badsecret;
 	else {
-	    wipe_at_end(session, session->password, pw_len);
+	    mem_add_wipe(session->mem, session->password, pw_len);
 	    rd->type = S_pap;
 	}
     }
@@ -3477,6 +3486,7 @@ static void do_radius_login(tac_session *session)
 	if (res != S_permit) {
 	    report(session, LOG_DEBUG, DEBUG_AUTHOR_FLAG, "user %s realm %s denied by ACL", session->username.txt, session->ctx->realm->name.txt);
 	    res = S_deny;
+	    hint = hint_denied_by_acl;
 	    resp = eval_log_format(session, session->ctx, NULL, li_denied_by_acl, io_now.tv_sec, NULL);
 	}
     }
@@ -3669,15 +3679,17 @@ static void do_radius_dacl(tac_session *session)
 	    goto fail;
 	memcpy(&nace, val, sizeof(uint32_t));
 	nace = ntohl(nace);
+	// the State of a page names an entry that the page did not send
+	if (nace >= rd->dacl->nace)
+	    goto fail;
     }
 
-    if (rad_attr_add_dacl(session, rd->dacl, &nace))
+    // packet.c rejects the reply after malformed backend data
+    if (session->bad_backend_data || rad_attr_add_dacl(session, rd->dacl, &nace))
 	goto fail;
-    report_auth(session, info, hint_succeeded, res);
-    if (nace == rd->dacl->nace)
-	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_ACCEPT, NULL);
-    else
-	rad_send_authen_reply(session, RADIUS_CODE_ACCESS_CHALLENGE, NULL);
+    // an Access-Challenge sends the next page of the dACL
+    report_auth(session, info, hint_succeeded, S_permit);
+    rad_send_authen_reply(session, (nace == rd->dacl->nace) ? RADIUS_CODE_ACCESS_ACCEPT : RADIUS_CODE_ACCESS_CHALLENGE, NULL);
     return;
 
   fail:

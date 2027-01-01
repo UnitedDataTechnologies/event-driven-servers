@@ -29,10 +29,15 @@ use strict;
 use Mavis;
 use Digest::MD5 qw(md5_hex);
 use POSIX qw(strftime);
-use Fcntl ':mode';
+use Fcntl qw(:DEFAULT :flock :mode);
+use IO::Handle;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 # This is where OTP data is stored. Please use a safer location:
 my $base = "/tmp/sms-otp/"; # FIXME
+$base = $ENV{'SMS_OTP_DIR'} if exists $ENV{'SMS_OTP_DIR'};
+# without the slash at the end: "dir/" follows a symbolic link
+(my $dir = $base) =~ s{(?<=.)/+\z}{};
 
 # The OT password will be valid for $otp_window seconds only:
 my $otp_window = 120;
@@ -45,7 +50,15 @@ my $otp_window = 120;
 # supported and configured accordingly.
 my $otp_len = 6;
 
+# After this number of wrong codes (at most 10: the record has one digit) the code is removed, and the next
+# challenge sends a new code:
+my $otp_tries = 3;
+
 my $sendmail = "/usr/sbin/sendmail";
+$sendmail = $ENV{'SENDMAIL'} if exists $ENV{'SENDMAIL'};
+
+# The mail program must take all of the mail on its input and end within this number of seconds: meanwhile all requests wait for the code directory.
+my $send_timeout = 10;
 
 # Random bytes from the kernel. Perl's rand() is no source for one-time codes or salts:
 # drand48() with a 32-bit seed, so a few outputs give away the next ones.
@@ -58,6 +71,9 @@ sub random_bytes($) {
 	return $buf;
 }
 
+# In the names of the private files of this process
+my $tag = unpack('H*', random_bytes(8));
+
 sub sms_send($$$) {
 	my ($user, $serial, $secret) = @_;
 # FIXME: Send a SMS with serial and secret to the user's mobile number.
@@ -67,9 +83,7 @@ sub sms_send($$$) {
 
 # FIXME: For testing, but possibly reusable:
 
-	my $SM;
-	open ($SM, "|$sendmail -t") or return undef;
-	print $SM <<EOT;
+	my $mail = <<EOT;
 From: root\@localhost
 To: root\@localhost
 Subject: OTP for user $user
@@ -77,121 +91,200 @@ Subject: OTP for user $user
 Serial: $serial
 OTP: $secret
 EOT
-	close ($SM);
+	# its output goes to stderr: stdout of the script is for MAVIS answers
+	# exec: the pid is the one of the mail program, which the time limit ends
+	my $pid = open(my $SM, "|exec >&2; exec $sendmail -t") or return undef;
+	# set after the fork: the mail program keeps the SIGALRM and SIGPIPE actions of the parent
+	local $SIG{ALRM} = sub { kill('KILL', $pid); };
+	local $SIG{PIPE} = 'IGNORE';	# a mail program that ends before it reads all: EPIPE
+	alarm($send_timeout);
+	# no blocking write: a child of the mail program can keep the pipe after the end of the mail program
+	my $done = 0;
+	if (binmode($SM) && defined($SM->blocking(0))) {
+		# monotonic, in fractions of a second: a change of the system time does not move the end
+		my $end = clock_gettime(CLOCK_MONOTONIC) + $send_timeout;
+		while ($done < length($mail) && (my $wait = $end - clock_gettime(CLOCK_MONOTONIC)) > 0) {
+			vec(my $ready = '', fileno($SM), 1) = 1;
+			next unless select(undef, $ready, undef, $wait) > 0;
+			my $n = syswrite($SM, $mail, length($mail) - $done, $done);
+			last unless defined($n) || $!{EAGAIN};
+			$done += $n // 0;
+		}
+	}
+	kill('KILL', $pid) if $done < length($mail);
+	my $sent = close($SM) && $done == length($mail);
+	alarm(0);
 
-	1;	# undef: failure, defined: success
+	$sent ? 1 : undef;	# undef: failure, defined: success
+}
+
+# Records "<key>" get their name only by rename() of a complete private file "<key>.<tag>".
+# A check takes the record (rename() to its private name) before it compares the code.
+
+# Make the code directory complete under a private name, then rename it (rename() does not replace a directory
+# that has a file).
+sub make_dir() {
+	my $new = "$dir.$tag";
+	my $keep;
+	mkdir($new, 0700) && chmod(0700, $new)
+		&& sysopen($keep, "$new/.keep", O_WRONLY | O_CREAT | O_EXCL, 0600) && chmod(0600, $keep)
+		&& rename($new, $dir);
+	unlink("$new/.keep");
+	rmdir($new);
+}
+
+# The stat list of a directory of the back-end user with mode 0700 (setgid accepted), else the empty list
+sub private_dir($) {
+	my @st = stat($_[0]);
+	return @st && $st[4] == $> && (S_IMODE($st[2]) & ~S_ISGID) == 0700 ? @st : ();
+}
+
+# The code directory, opened and locked until the handle closes; undef if missing, busy ($nowait) or refused
+sub lock_dir($;$) {
+	my ($make, $nowait) = @_;
+	for (1 .. 3) {
+		my $d;
+		if (sysopen($d, $dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {
+			# checked before the wait too: another user can lock a directory that the script refuses
+			private_dir($d) or last;
+			unless (flock($d, LOCK_EX | ($nowait ? LOCK_NB : 0))) {
+				return undef if $nowait && $!{EWOULDBLOCK};
+				last;
+			}
+			my @locked = private_dir($d) or last;
+			my @named = lstat($dir);
+			# else the name has another directory now: lock that one
+			return $d if @named && $named[0] == $locked[0] && $named[1] == $locked[1];
+		} elsif ($!{ENOENT}) {
+			return undef unless $make;
+			make_dir();
+		} else {
+			last;
+		}
+	}
+	print STDERR "mavis_tacplus_sms.pl: $dir is not a directory of uid $> with mode 0700\n";
+	return undef;
+}
+
+# (serial, hash, expires, wrong) of a complete record file, else the empty list
+sub read_record($) {
+	open(my $F, '<:raw', $_[0]) or return;	# :raw: sysread() fails on a :utf8 handle (PERL_UNICODE)
+	defined(sysread($F, my $text, 256)) or return;
+	return $text =~ /\Aserial=(\d{1,20})\nhash=([0-9a-f]{32})\nexpires=(\d{1,20})\nwrong=(\d)\n\z/;
+}
+
+# A complete record in a private file: its name, or undef (a private file can stay; cleanup removes it)
+sub write_record($$$$$) {
+	my ($key, $serial, $hash, $expires, $wrong) = @_;
+	my $new = "$dir/$key.$tag";
+	my $text = "serial=$serial\nhash=$hash\nexpires=$expires\nwrong=$wrong\n";
+	# over the file size limit a write fails and does not end the script
+	local $SIG{XFSZ} = 'IGNORE';
+	unlink($new);
+	my $F;
+	return $new if sysopen($F, $new, O_WRONLY | O_CREAT | O_EXCL, 0600)
+		&& binmode($F)	# syswrite() fails on a :utf8 handle (PERL_UNICODE)
+		&& chmod(0600, $F)	# also with umask 0777 or a default ACL that takes the write bit
+		&& (syswrite($F, $text) // -1) == length($text)
+		&& $F->sync	# the record is on the disk before it gets its name
+		&& close($F);
+	unlink($new);
+	return undef;
+}
+
+# Give the record of a private file the name of the key. False: the key does not have it.
+sub publish($$) {
+	my ($new, $key) = @_;
+	return 1 if rename($new, "$dir/$key");
+	unlink($new);
+	return 0;
+}
+
+# Take the record of the key out of the directory and return it. From the rename() on, no request finds the code.
+# The empty list: no record, or an error; the code must not be compared.
+sub take_record($$) {
+	my ($d, $key) = @_;
+	my $mine = "$dir/$key.$tag";
+	unless (rename("$dir/$key", $mine)) {
+		unlink("$dir/$key");	# the code is not compared, and it is dead if unlink works
+		return;
+	}
+	my $kept = $d->sync;	# the rename() stays after a crash of the system
+	my @record = read_record($mine);
+	unlink($mine);
+	return $kept ? @record : ();
 }
 
 my $cleanup_count = 0;
 
 sub cleanup () {
-	my $DIR;
-	opendir($DIR, $base) || die;
-	my @entries = grep { /^[0-9a-zA-z]{64}$/ } readdir($DIR);
-	closedir($DIR);
-
+	my $d = lock_dir(0, 1) or return;	# a busy directory is cleaned up the next time
+	opendir(my $DIR, $dir) or return;
 	my $now = time;
-	for my $entry (@entries) {
-		my $mode;
-		my $mtime;
-		(undef,undef,$mode,undef,undef,undef,undef,
-			undef, undef,$mtime,undef,undef,undef) = stat("$base/$entry");
-		if (S_ISREG($mode) && ($mtime + $otp_window < $now)) {
-			unlink "$base/$entry";
-		}
+	foreach my $name (readdir($DIR)) {
+		next unless $name =~ /\A[0-9a-f]{64}(?:\.[0-9a-f]{16})?\z/;	# \z: no newline at the end
+		my $file = "$dir/$name";
+		my @st = lstat($file);
+		next unless @st && S_ISREG($st[2]);
+		my (undef, undef, $expires) = read_record($file);
+		# a file that is no complete record, as a private file left behind, expires with its age
+		unlink($file) if ($expires // $st[9] + $otp_window) < $now;
 	}
 }
 
 sub get_otp_serial($$) {
-	-d $base || mkdir ($base, 0700);
-
-	my $user = $_[0];
-	my $remote_ip = $_[1];
-	my $expires = undef;
-	my $hash = undef;
-	my $serial = undef;
-	my $secret = undef;
-
-	my $file = "$base/" . md5_hex($user) . md5_hex($remote_ip);
-
-	my $F;
-	if (open $F, $file) {
-		my $in;
-		foreach $in (split(/\n/, <$F>)) {
-			if ($in =~ /^expires=(\d+)$/) {
-				$expires = $1;
-				next;
-			}
-			if ($in =~ /^hash=(.*)$/) {
-				$hash = $1;
-				next;
-			}
-			if ($in =~ /^serial=(.*)$/) {
-				$serial = $1;
-				next;
-			}
-		}
-		close $F;
-		if (defined($expires) && ($expires >= time) && defined($serial)){
-			return $serial;
-		}
-	}
+	my ($user, $remote_ip) = @_;
+	my $d = lock_dir(1) or return undef;
+	my $key = md5_hex($user) . md5_hex($remote_ip);
+	my ($serial, undef, $expires, $wrong) = read_record("$dir/$key");
+	return $serial if defined($serial) && $expires >= time && $wrong < $otp_tries;
 
 	$serial = strftime "%Y%m%d%H%M%S", localtime;
-	$secret = "";
+	my $secret = "";
 	while (length($secret) < $otp_len) {
-		my $byte = ord(random_bytes(1));
-		$secret .= $byte % 10 if $byte < 250;	# 250 = 25 * 10: no digit more likely than another
-	}
-	$hash = md5_hex($secret);
-	$expires = time + $otp_window;	# seconds
-
-	if (sms_send($user, $serial, $secret)) {
-		open ($F, ">$file") || die;
-		print $F "serial=$serial\nhash=$hash\nexpires=$expires\n";
-		close $F;
+		foreach my $byte (unpack('C*', random_bytes(16))) {
+			# 250 = 25 * 10: no digit more likely than another
+			$secret .= $byte % 10 if $byte < 250 && length($secret) < $otp_len;
+		}
 	}
 
-	return $serial;
+	# the record is written before the mail and gets its name after it; the lock is held until then, so a second
+	# challenge waits and shows the same serial
+	my $new = write_record($key, $serial, md5_hex($secret), time + $otp_window, 0) or return undef;
+	unless (sms_send($user, $serial, $secret)) {
+		unlink($new);
+		return undef;
+	}
+	return publish($new, $key) ? $serial : undef;
 }
 
 sub sms_challenge($$){
-	return "SMS serial is " . get_otp_serial($_[0], $_[1]);
+	my $serial = get_otp_serial($_[0], $_[1]);
+	return defined($serial) ? "SMS serial is $serial" : undef;
 }
 
+# 0: the code is right, and it is used up
 sub sms_verify($$$){
-	my $user = $_[0];
-	my $pin = $_[1];
-	my $remote_ip = $_[2];
-	my $expires = undef;
-	my $hash = undef;
-
-	if (defined($pin)) {
-		my $file = "$base/" . md5_hex($user) . md5_hex($remote_ip);
-		my $F;
-		if (open $F, $file) {
-			my $in;
-			foreach $in (split(/\n/, <$F>)) {
-				if ($in =~ /^expires=(\d+)$/) {
-					$expires = $1;
-					next;
-				}
-				if ($in =~ /^hash=(.*)$/) {
-					$hash = $1;
-					next;
-				}
-			}
-			close $F;
-			if (defined($expires) && ($expires >= time) && defined($hash) &&
-				(md5_hex($pin) eq $hash)){
-				return 0;
-			}
-		}
+	my ($user, $pin, $remote_ip) = @_;
+	return 1 unless defined($pin);
+	my $d = lock_dir(0) or return 1;
+	my $key = md5_hex($user) . md5_hex($remote_ip);
+	# a code is good for one login and for $otp_tries wrong codes: the check takes it before the comparison
+	my ($serial, $hash, $expires, $wrong) = take_record($d, $key) or return 1;
+	return 1 if $expires < time || $wrong >= $otp_tries;
+	return 0 if md5_hex($pin) eq $hash;
+	if ($wrong + 1 < $otp_tries) {
+		my $new = write_record($key, $serial, $hash, $expires, $wrong + 1);
+		publish($new, $key) if $new;	# else the code is dead
 	}
 	return 1;
 }
 
 $| = 1;
+# requests, answers and messages are bytes, also when PERL_UNICODE gives the standard handles the :utf8 layer
+binmode(STDIN);
+binmode(STDOUT);
+binmode(STDERR);
 
 my ($in);
 
@@ -260,7 +353,12 @@ while ($in = <>) {
 		    }
 		} elsif ($V[AV_A_TACTYPE] eq AV_V_TACTYPE_CHAL){
 			$V[AV_A_CHALLENGE] = sms_challenge($name, $V[AV_A_IPADDR]);
-			$V[AV_A_RESULT] = AV_V_RESULT_OK;
+			if (defined $V[AV_A_CHALLENGE]) {
+				$V[AV_A_RESULT] = AV_V_RESULT_OK;
+			} else {
+				$V[AV_A_USER_RESPONSE] = "Permission denied.";
+				$V[AV_A_RESULT] = AV_V_RESULT_FAIL;
+			}
 			$result = MAVIS_FINAL;
 		} else {
 		    $V[AV_A_USER_RESPONSE] = "Not implemented.";

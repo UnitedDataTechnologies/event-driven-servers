@@ -9,10 +9,12 @@ daemon sees another device address.
 
 import datetime
 import os
+import pathlib
 import struct
 import unittest
 
 from tactest import SOURCE, DaemonTestCase, Stub, features, needs_loopback_net, radius, sample, tacacs, tls
+from tactest.daemon import parse_only
 
 DICTIONARY = os.path.join(SOURCE, "tac_plus-ng", "sample", "radius-dict.cfg")
 RADIUS_SECRET = "radsecret"
@@ -100,6 +102,231 @@ class SessionConditions(FlagTestCase):
         self.assertNotIn("ascii", holds)
 
 
+class ClientConditions(FlagTestCase):
+    """"client" and "client.address" compare a value that is no net and no address with the client address text.
+
+    "client.name" takes only a net. A net is known only after its definition: "later-net" comes after the profile.
+    """
+
+    CONFIG = USER + """
+	net mgmt-net {
+		address = 10.1.2.0/24
+	}
+""" + shell_profile([
+        ("net", "client == mgmt-net"),
+        ("address", "client == 10.1.2.3"),
+        ("prefix", "client == 10.1.2.0/24"),
+        ("text", 'client == "tty7"'),
+        ("text-not", 'client != "tty7"'),
+        ("bare", "client == tty7"),
+        ("regex", "client =~ /^10[.]1[.]/"),
+        ("regex-not", "client !~ /^10[.]1[.]/"),
+        ("later", "client == later-net"),
+        ("addr-text", 'client.address == "tty7"'),
+        ("addr-text-not", 'client.address != "tty7"'),
+        ("addr-empty", 'client.address == ""'),
+        ("addr-address", "client.address == 10.1.2.3"),
+        ("name", "client.name == mgmt-net"),
+        ("name-typo", "client.name == mgmt-nte"),
+        ("name-typo-not", "client.name != mgmt-nte"),
+        ("name-address", "client.name == 10.1.2.3"),
+        ("name-later", "client.name == later-net"),
+    ]) + """
+	net later-net {
+		address = 10.1.2.0/24
+	}
+"""
+
+    def test_client_address_text(self):
+        self.assertEqual(self.holds(rem_addr="10.1.2.3"),
+                         ["addr-address", "addr-text-not", "address", "name", "name-typo-not", "net", "prefix", "regex", "text-not"])
+        self.assertEqual(self.holds(rem_addr="tty7"), ["addr-text", "bare", "name-typo-not", "regex-not", "text"])
+        self.assertEqual(self.holds(rem_addr="later-net"), ["addr-text-not", "later", "name-typo-not", "regex-not", "text-not"])
+        self.assertEqual(self.holds(rem_addr=""), ["addr-empty", "addr-text-not", "name-typo-not", "regex-not", "text-not"])
+
+    def test_parser_reports_each_unknown_client_name_net(self):
+        with open(self.daemon.cfg) as f:
+            lines = f.read().splitlines()
+        code, out = parse_only(self.daemon.cfg)
+        self.assertEqual(code, 0, out)
+        got = sorted(line.split(": ", 1)[1] for line in out.splitlines() if "not found" in line)
+        want = []
+        for name, value in (("name-typo", "mgmt-nte"), ("name-typo-not", "mgmt-nte"), ("name-address", "10.1.2.3"),
+                            ("name-later", "later-net")):
+            n = next(i for i, line in enumerate(lines, 1) if "set tactest-%s = yes" % name in line)
+            want.append("%s:%d: Net '%s' not found. No client is in it." % (self.daemon.cfg, n, value))
+        self.assertEqual(got, sorted(want), out)
+
+    def test_parser_reports_the_line_of_the_condition(self):
+        """The line and the file of the "(": conditions on more lines, with a quoted newline (also after a backslash), and in includes."""
+        cfg = os.path.join(self.daemon.tmp, "lines.cfg")
+        action = os.path.join(self.daemon.tmp, "action.cfg")
+        start = os.path.join(self.daemon.tmp, "start.cfg")
+        with open(action, "w") as g:
+            g.write("set tactest-name-typo = yes\n")
+        with open(start, "w") as g:
+            g.write("\nif (client.name == later-net")  # no newline at the end
+        with open(self.daemon.cfg) as f, open(cfg, "w") as g:
+            g.write(f.read().replace("if (client.name == mgmt-nte) set tactest-name-typo = yes", 'if (client.name == mgmt-nte) include = "%s"' % action)
+                    .replace("if (client.name != mgmt-nte) set", 'if (client == "tty\n7"\n && client == "tty\\\n7"\n && client.name != mgmt-nte)\n\n set')
+                    .replace("if (client.name == 10.1.2.3) set", "if (client.name # the address\n == 10.1.2.3) set")
+                    .replace("if (client.name == later-net) set", 'include = "%s"\n) set' % start))
+        with open(cfg) as f:
+            lines = f.read().splitlines()
+        code, out = parse_only(cfg)
+        self.assertEqual(code, 0, out)
+        got = [line.split(": ", 1)[1] for line in out.splitlines() if "not found" in line]
+        want = ["%s:%d: Net '%s' not found. No client is in it." % (cfg, next(i for i, line in enumerate(lines, 1) if line.strip() == text), net)
+                for text, net in (('if (client.name == mgmt-nte) include = "%s"' % action, "mgmt-nte"), ('if (client == "tty', "mgmt-nte"),
+                                  ("if (client.name # the address", "10.1.2.3"))]
+        want.append("%s:2: Net 'later-net' not found. No client is in it." % start)
+        self.assertEqual(got, want, out)
+
+    @unittest.skipUnless("curl" in features(), "a URL needs a build with curl")
+    def test_parser_reports_the_file_of_the_condition_with_a_long_url(self):
+        """The configuration is a URL longer than PATH_MAX, and the action of the condition is an include."""
+        action = os.path.join(self.daemon.tmp, "action.cfg")
+        with open(action, "w") as g:
+            g.write("set tactest-name-typo = yes\n")
+        cfg = os.path.join(self.daemon.tmp, "url.cfg")
+        with open(self.daemon.cfg) as f, open(cfg, "w") as g:
+            g.write(f.read().replace("if (client.name == mgmt-nte) set tactest-name-typo = yes", 'if (client.name == mgmt-nte) include = "%s"' % action))
+        with open(cfg) as f:
+            n = next(i for i, line in enumerate(f, 1) if "if (client.name == mgmt-nte)" in line)
+        url = pathlib.Path(cfg).resolve().as_uri() + "#" + "x" * 4200
+        code, out = parse_only(url)
+        self.assertEqual(code, 0, out)
+        self.assertIn("%s:%d: Net 'mgmt-nte' not found. No client is in it." % (url, n), out)
+
+
+class RegexConditions(FlagTestCase):
+    """"user.tag", "device" and "aaa.protocol" with a regular expression.
+
+    "user.tag" matches the tags of the user, "device" the device address text (as "nas"), "aaa.protocol"
+    the protocol name, for example "tacacs.tcp".
+    """
+
+    CONFIG = """
+	user alice {
+		password login = clear alicepw
+		tag = ops
+	}
+	user bob {
+		password login = clear bobpw
+	}
+""" + shell_profile([
+        ("utag", "user.tag =~ /^ops$$/"),
+        ("utag-not", "user.tag !~ /^ops$$/"),
+        ("utag-dev", "user.tag =~ /^dev/"),
+        ("device", "device =~ /^127[.]0[.]0[.]1$$/"),
+        ("device-not", "device !~ /^127[.]0[.]0[.]1$$/"),
+        ("device-name", "device =~ /^localhost$$/"),
+        ("aaa", "aaa.protocol =~ /^tacacs[.]/"),
+        ("aaa-not", "aaa.protocol !~ /^tacacs[.]/"),
+        ("aaa-radius", "aaa.protocol =~ /^radius/"),
+    ])
+
+    def holds_for(self, user):
+        r = self.connect().author(user, ["service=shell", "cmd="])
+        self.assertTrue(r.ok, r)
+        return names(r)
+
+    def test_user_with_the_tag(self):
+        self.assertEqual(self.holds_for("alice"), ["aaa", "device", "utag"])
+
+    def test_user_without_tags(self):
+        self.assertEqual(self.holds_for("bob"), ["aaa", "device", "utag-not"])
+
+
+# conditions that hold for a shell authorization by alice (tag ops, group staff) from 127.0.0.1, rem_addr 10.1.2.3, port tty7
+TRUE_SHAPES = [
+    ("aaa", "aaa.protocol == tacacs"), ("aaa-re", "aaa.protocol =~ /^tacacs[.]tcp$$/"),
+    ("arg", "arg[service] == shell"), ("arg-re", "arg[service] =~ /^sh/"),
+    ("conn", "conn.protocol == tcp"), ("conn-re", "conn.protocol =~ /^tcp$$/"),
+    ("transport", "conn.transport == tcp"), ("transport-re", "conn.transport =~ /^tcp$$/"),
+    ("client-net", "client == lab"), ("client-addr", "client == 10.1.2.0/24"), ("client-text", 'client == "10.1.2.3"'),
+    ("client-re", "client =~ /^10[.]1[.]/"), ("client-posix", 'client =~ "^10[.]1[.]"'),
+    ("caddr", "client.address == 10.1.2.3"), ("caddr-text", 'client.address == "10.1.2.3"'), ("caddr-re", "client.address =~ /^10[.]/"),
+    ("cname", "client.name == lab"),
+    ("nac", "nac == lab"), ("nac-re", "nac =~ /^10[.]/"),
+    ("nas", "nas == localhost"), ("nas-re", "nas =~ /^127[.]/"),
+    ("host", "host == localhost"), ("host-re", "host =~ /^localhost$$/"),
+    ("device", "device == localhost"), ("device-addr", "device == 127.0.0.0/8"), ("device-re", "device =~ /^127[.]/"),
+    ("daddr", "device.address == 127.0.0.0/8"), ("daddr-re", "device.address =~ /^127[.]/"),
+    ("dname", "device.name == localhost"), ("dname-re", "device.name =~ /^local/"),
+    ("dport", "device.port == tty7"), ("dport-re", "device.port =~ /^tty/"),
+    ("port", "port == tty7"), ("port-re", "port =~ /^tty/"),
+    ("type", "type == author"), ("type-re", "type =~ /^auth/"),
+    ("user", "user == alice"), ("user-re", "user =~ /^ali/"),
+    ("utag", "user.tag == ops"), ("utag-re", "user.tag =~ /^ops$$/"),
+    ("member", "member == staff"), ("member-re", "member =~ /^sta/"), ("group", "group == staff"), ("group-re", "group =~ /^sta/"),
+    ("service", "service == shell"), ("service-re", "service =~ /^sh/"),
+    ("atype", "authen-type == ascii"), ("atype-re", "authen-type =~ /^asc/"),
+    ("priv", "priv-lvl == 1"), ("priv-re", "priv-lvl =~ /^1$$/"),
+    ("realm-re", "realm =~ /./"),
+    ("server", "server.address == 127.0.0.1"), ("server-re", "server.address =~ /^127[.]/"),
+    ("string", '"$${user}" == alice'), ("string-re", '"$${user}" =~ /^ali/'),
+    ("not", "!(user == bob)"), ("and", "(user == alice && service == shell)"), ("or", "(user == bob || client == lab)"),
+]
+
+# conditions that need a context that the request above does not give: the parser must take each of them
+PARSE_SHAPES = [
+    'cmd == ""', "cmd =~ /^show/", "context == admin", "context =~ /^adm/",
+    "client.dnsname == host.example", "client.dnsname =~ /example$$/", "device.dnsname == nas.example", "device.dnsname =~ /x/",
+    "nac-name == host.example", "nac-name =~ /x/", "nas-name == nas.example", "nas-name =~ /x/",
+    'dn == "cn=alice"', "dn =~ /^cn=/", "identity-source == local", "identity-source =~ /x/",
+    'memberof == "cn=staff"', "memberof =~ /staff/", "password == pw", "password =~ /x/",
+    "vrf == blue", "vrf =~ /x/", "user.original == alice", "user.original =~ /x/", "protocol == ip", "protocol =~ /x/",
+    "authen-action == login", "authen-action =~ /x/", "authen-method == tacacs+", "authen-method =~ /x/",
+    "authen-service == login", "authen-service =~ /x/", "endpoint == 00:11:22:33:44:55", "endpoint =~ /^0011/",
+    "device.tag == ops", "device.tag =~ /x/", "device.tag == device.tag", "device.tag == user.tag",
+    "user.tag == user.tag", "user.tag == device.tag", "realm == default", "server.name =~ /x/", "server.port =~ /^[0-9]/",
+    "acl == lab-acl", "time == always", 'client.address =~ "^10"',
+]
+
+
+class ConditionShapes(FlagTestCase):
+    """Each condition shape that the parser takes has an evaluation: one true condition per token and operator."""
+
+    CONFIG = """
+	time always { "* * * * *" }
+	net lab {
+		address = 10.1.2.0/24
+	}
+	group staff
+	acl lab-acl { permit }
+	user alice {
+		password login = clear alicepw
+		tag = ops
+		member = staff
+	}
+""" + shell_profile(TRUE_SHAPES + [("parse-%d" % i, c) for i, c in enumerate(PARSE_SHAPES)])
+
+    def test_each_shape_holds(self):
+        """With the ACL debug output on stderr, so that an error of the evaluator shows there."""
+        d = self.start_daemon(self.CONFIG, debug=512)
+        r = self.connect(daemon=d).author("alice", ["service=shell", "cmd="], rem_addr="10.1.2.3", port="tty7")
+        self.assertTrue(r.ok, r)
+        self.assertEqual([n for n in names(r) if not n.startswith("parse-")], sorted(n for n, _ in TRUE_SHAPES))
+        with open(d.stderr_path, errors="replace") as f:
+            out = f.read()
+        self.assertIn("[cmd] <pcre-regex> '^show' => false", out)
+        self.assertNotIn("has no evaluation", out)
+
+    def test_parser_takes_each_shape(self):
+        code, out = parse_only(self.daemon.cfg)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("no evaluation", out)
+
+    def test_client_name_regex_stays_refused(self):
+        cfg = os.path.join(self.daemon.tmp, "regex.cfg")
+        with open(self.daemon.cfg) as f, open(cfg, "w") as g:
+            g.write(f.read().replace("client.name == lab", "client.name =~ /lab/"))
+        code, out = parse_only(cfg)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("REGEX matching isn't supported for 'client.name'", out)
+
+
 VENDOR_SPECIFIC = 26
 
 
@@ -120,6 +347,8 @@ class RadiusConditions(DaemonTestCase):
         ("radius-udp", "aaa.protocol == radius.udp"),
         ("radius-tcp", "aaa.protocol == radius.tcp"),
         ("client-address", "client.address == 10.9.8.7"),
+        ("client-mac", 'client.address == "00-11-22-33-44-55"'),
+        ("client-mac-regex", "client =~ /^00-11-/"),
         ("device-port", "device.port == port42"),
         ("dns", "radius[Cisco-ASA:ASA-Primary-DNS] == 10.0.0.53"),
         ("not-dns", "radius[Cisco-ASA:ASA-Primary-DNS] != 10.0.0.53"),
@@ -163,6 +392,13 @@ class RadiusConditions(DaemonTestCase):
         self.assertEqual(set(holds) & {"client-address", "device-port"}, {"client-address", "device-port"})
         holds = self.holds([(self.CALLING_STATION_ID, b"10.9.8.8"), (self.NAS_PORT_ID, b"port43")])
         self.assertFalse(set(holds) & {"client-address", "device-port"})
+
+    def test_client_text_from_calling_station_id(self):
+        """A Calling-Station-Id that is no address compares as text."""
+        mac = {"client-address", "client-mac", "client-mac-regex"}
+        self.assertEqual(set(self.holds([(self.CALLING_STATION_ID, b"00-11-22-33-44-55")])) & mac, {"client-mac", "client-mac-regex"})
+        self.assertEqual(set(self.holds([(self.CALLING_STATION_ID, b"00-11-22-33-44-56")])) & mac, {"client-mac-regex"})
+        self.assertEqual(set(self.holds([(self.CALLING_STATION_ID, b"10.9.8.7")])) & mac, {"client-address"})
 
     def test_ipaddr_vendor_attribute(self):
         """ASA-Primary-DNS has the dictionary type "ipaddr"; it compares as an IPv4 address."""

@@ -130,7 +130,7 @@ class RewriteWithLineFeed(DaemonTestCase):
 """ + SHELL
 
     def logged_user(self, user):
-        offset = self.daemon.log_size("accounting")
+        offset = self.daemon.log_end("accounting")
         r = self.connect(source="127.0.8.1").acct(user, ["task_id=1", "service=shell", "cmd=marker"], flags=ACCT_FLAG_START)
         self.assertEqual(r.status_name, "SUCCESS", r)
         log = self.daemon.wait_log("accounting", "marker", offset=offset)

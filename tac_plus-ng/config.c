@@ -790,8 +790,8 @@ void init_host(tac_host *host, tac_host *parent, tac_realm *r, int top)
 	host->user_messages[UM_USERNAME] = "Username: ";
 	host->user_messages[UM_USER_ACCESS_VERIFICATION] = "User Access Verification";
 	host->user_messages[UM_DENIED_BY_ACL] = "Denied by ACL";
-	host->user_messages[UM_MAVIS_PARSE_ERROR] = "\"\n\
-\n\
+	// the log keeps the first line
+	host->user_messages[UM_MAVIS_PARSE_ERROR] = "\"\
 An error occurred while parsing your user profile. Please ask your TACACS+\n\
 administrator to have a look at the TACACS+ logs, providing the following\n\
 information:\n\
@@ -1234,6 +1234,36 @@ static time_t parse_date(struct sym *sym, time_t offset);
 
 static int c7decode(char *);
 
+// A configuration secret stays until the process ends, in pages that core dumps leave out. A secret
+// from back-end text (flag_prohibit_envvar) goes with mem, and mem_destroy() erases it.
+static void *alloc_secret(struct sym *sym, mem_t *mem, size_t len)
+{
+    if (!sym->flag_prohibit_envvar)
+	return mem_alloc_nodump(len);
+    void *p = mem_alloc(mem, len);
+    mem_add_wipe(mem, p, len);
+    return p;
+}
+
+#ifdef WITH_SSL
+static char *strdup_secret(struct sym *sym, mem_t *mem, char *s)
+{
+    size_t len = strlen(s) + 1;
+    return memcpy(alloc_secret(sym, mem, len), s, len);
+}
+
+static int is_pkcs11_uri(const char *v)
+{
+    return v && !strncasecmp(v, PKCS11_PREFIX, PKCS11_PREFIX_LEN);	// a URI scheme is case-insensitive (RFC 3986 3.1)
+}
+
+// a "pkcs11:" URI can hold the PIN in a "pin-value" (RFC 7512)
+static char *tls_location_strdup(struct sym *sym, tac_realm *r)
+{
+    return is_pkcs11_uri(sym->buf) ? strdup_secret(sym, r->default_host->mem, sym->buf) : confdir_strdup(sym->buf);
+}
+#endif
+
 static void parse_key(struct sym *sym, tac_host *host)
 {
     struct tac_key **tk;
@@ -1278,7 +1308,7 @@ static void parse_key(struct sym *sym, tac_host *host)
 #endif
 
     size_t len = strlen(sym->buf);
-    *tk = mem_alloc(host->mem, sizeof(struct tac_key) + len + 1);
+    *tk = alloc_secret(sym, host->mem, sizeof(struct tac_key) + len + 1);
     (*tk)->warn = warn;
     (*tk)->line = sym->line;
     (*tk)->len = len;
@@ -1520,7 +1550,7 @@ static void parse_tls_psk_key(struct sym *sym, tac_host *host)
     switch (sym->code) {
     case S_clear:
 	sym_get_secret(sym);
-	str_set(&host->tls_psk_key->key, mem_strdup(host->mem, sym->buf), 0);
+	str_set(&host->tls_psk_key->key, strdup_secret(sym, host->mem, sym->buf), 0);
 	psk_check_length(sym, host->tls_psk_key->key.len);
 	sym_get(sym);
 	return;
@@ -1528,35 +1558,39 @@ static void parse_tls_psk_key(struct sym *sym, tac_host *host)
 	sym_get_secret(sym);
 	if (c7decode(sym->buf))
 	    parse_error(sym, "type 7 psk is malformed");
-	str_set(&host->tls_psk_key->key, mem_strdup(host->mem, sym->buf), 0);
+	str_set(&host->tls_psk_key->key, strdup_secret(sym, host->mem, sym->buf), 0);
 	psk_check_length(sym, host->tls_psk_key->key.len);
 	sym_get(sym);
 	return;
     case S_6:
 	sym->noescape = 1;
 	sym_get_secret(sym);
-	str_set(&host->tls_psk_key->key, mem_strdup(host->mem, sym->buf), 0);
+	str_set(&host->tls_psk_key->key, strdup_secret(sym, host->mem, sym->buf), 0);
 	decrypt_add(sym, host, TYPE6_PSK, S_6, host->tls_psk_key);
 	sym->noescape = 0;
 	sym_get(sym);
 	return;
     case S_tacng:
 	sym_get_secret(sym);
-	str_set(&host->tls_psk_key->key, mem_strdup(host->mem, sym->buf), 0);
+	str_set(&host->tls_psk_key->key, strdup_secret(sym, host->mem, sym->buf), 0);
 	decrypt_add(sym, host, TYPE6_PSK, S_tacng, host->tls_psk_key);
 	sym_get(sym);
 	return;
     case S_base64:{
 	    sym_get_secret(sym);
 	    size_t len = strlen(sym->buf);
-	    size_t buflen = len * 3 / 4 + 1;
-	    char buf[buflen];
-	    if (base64dec(sym->buf, len, buf, &buflen))
-		parse_error(sym, "Base64 PSK is malformed");
-	    psk_check_length(sym, buflen);
-	    host->tls_psk_key->key.txt = mem_alloc(host->mem, buflen);
-	    host->tls_psk_key->key.len = buflen;
-	    memcpy(host->tls_psk_key->key.txt, buf, buflen);
+	    size_t bufsize = len * 3 / 4 + 1, buflen = bufsize;
+	    char buf[bufsize];
+	    // parse_error() does not return: erase buf first
+	    char *error = base64dec(sym->buf, len, buf, &buflen) ? "Base64 PSK is malformed" : psk_length_error(buflen);
+	    if (!error) {
+		host->tls_psk_key->key.txt = alloc_secret(sym, host->mem, buflen);
+		host->tls_psk_key->key.len = buflen;
+		memcpy(host->tls_psk_key->key.txt, buf, buflen);
+	    }
+	    memwipe(buf, bufsize);
+	    if (error)
+		parse_error(sym, "%s", error);
 	    sym_get(sym);
 	    return;
 	}
@@ -1578,8 +1612,8 @@ static void parse_tls_psk_key(struct sym *sym, tac_host *host)
     if (l & 1)
 	parse_error(sym, "Illegal hex sequence (odd number of characters)");
     l >>= 1;
-    host->tls_psk_key->key.txt = mem_alloc(host->mem, l);
     psk_check_length(sym, l);
+    host->tls_psk_key->key.txt = alloc_secret(sym, host->mem, l);
     host->tls_psk_key->key.len = l;
     for (size_t i = 0; i < l; i++) {
 	if (!isxdigit(*t) || !isxdigit(*(t + 1)))
@@ -2743,7 +2777,7 @@ void parse_decls_real(struct sym *sym, tac_realm *r)
 		case S_passphrase:
 		    sym_get(sym);
 		    parse_secret(sym, S_equal);
-		    r->eap_pass = strdup(sym->buf);
+		    r->eap_pass = strdup_secret(sym, r->default_host->mem, sym->buf);
 		    sym_get(sym);
 		    break;
 		case S_verify_client:
@@ -2902,7 +2936,7 @@ void parse_decls_real(struct sym *sym, tac_realm *r)
 	    case S_cert_file:
 		sym_get(sym);
 		parse(sym, S_equal);
-		r->tls_cert = confdir_strdup(sym->buf);
+		r->tls_cert = tls_location_strdup(sym, r);
 		if (!r->tls_key)
 		    r->tls_key = r->tls_cert;
 		sym_get(sym);
@@ -2910,25 +2944,25 @@ void parse_decls_real(struct sym *sym, tac_realm *r)
 	    case S_cert_chain:
 		sym_get(sym);
 		parse(sym, S_equal);
-		r->tls_cert_chain = confdir_strdup(sym->buf);
+		r->tls_cert_chain = tls_location_strdup(sym, r);
 		sym_get(sym);
 		continue;
 	    case S_key_file:
 		sym_get(sym);
 		parse(sym, S_equal);
-		r->tls_key = confdir_strdup(sym->buf);
+		r->tls_key = tls_location_strdup(sym, r);
 		sym_get(sym);
 		continue;
 	    case S_cafile:
 		sym_get(sym);
 		parse(sym, S_equal);
-		r->tls_cafile = confdir_strdup(sym->buf);
+		r->tls_cafile = tls_location_strdup(sym, r);
 		sym_get(sym);
 		continue;
 	    case S_passphrase:
 		sym_get(sym);
 		parse_secret(sym, S_equal);
-		r->tls_pass = strdup(sym->buf);
+		r->tls_pass = strdup_secret(sym, r->default_host->mem, sym->buf);
 		sym_get(sym);
 		continue;
 	    case S_ciphers:
@@ -3525,7 +3559,7 @@ static str_t *or_none(str_t *s)
 }
 
 // the key fields of a cache entry, each with its length first (0 for no value): the request values that a rule can
-// test and that can differ on one connection, see key_misses(); NULL if the session does not use the cache
+// test and that can differ on one connection, see cond_class(); NULL if the session does not use the cache
 static char *user_profile_key(tac_session *session, size_t *key_len)
 {
     if (!session->user || session->user_is_session_specific || session->bad_backend_data)
@@ -3565,16 +3599,54 @@ static char *user_profile_key(tac_session *session, size_t *key_len)
     return key;
 }
 
-// a condition on a value that is not in the key: a ruleset that tests it does not use the cache
-static int key_misses(struct mavis_cond *m)
+// each leaf shape (type, token) that tac_script_cond_eval() evaluates, and whether user_profile_key() has its value
+enum cond_class { COND_NO_PATH = 0, COND_KEYED, COND_NOT_KEYED };
+
+static enum cond_class cond_class(struct mavis_cond *m)
 {
     switch (m->type) {
+    case S_exclmark:
+    case S_and:
+    case S_or:
+    case S_acl:
+    case S_false:
+    case S_member:
+    case S_realm:
+    case S_aaa_protocol:
+    case S_devicetag:
+    case S_usertag:
+	return COND_KEYED;
     case S_time:
     case S_radius:
-	return 1;
+	return COND_NOT_KEYED;
+    case S_host:
+	return (m->s.token == S_nas || m->s.token == S_host) ? COND_KEYED : COND_NO_PATH;
+    case S_net:
+	switch (m->s.token) {
+	case S_nas:
+	case S_nac:
+	case S_client:
+	case S_clientname:
+	    return COND_KEYED;
+	default:
+	    return COND_NO_PATH;
+	}
+    case S_address:
+	switch (m->s.token) {
+	case S_nas:
+	case S_nac:
+	case S_client:
+	case S_clientaddress:
+	    return COND_KEYED;
+	default:
+	    return COND_NO_PATH;
+	}
     case S_equal:
     case S_regex:
     case S_slash:
+	// a text comparison needs the text in s.rhs
+	if (m->type == S_equal && (!m->s.rhs_txt || m->s.rhs != m->s.rhs_txt))
+	    return COND_NO_PATH;
 	switch (m->s.token) {
 	case S_arg:
 	case S_cmd:
@@ -3582,12 +3654,66 @@ static int key_misses(struct mavis_cond *m)
 	case S_password:
 	case S_radius:
 	case S_string:
-	    return 1;
+	    return COND_NOT_KEYED;
+	    // "==" gives these a type of their own
+	case S_aaa_protocol:
+	case S_device:
+	case S_deviceaddress:
+	case S_devicename:
+	case S_devicetag:
+	case S_host:
+	case S_member:
+	case S_nac:
+	case S_nas:
+	case S_realm:
+	case S_usertag:
+	    return m->type == S_equal ? COND_NO_PATH : COND_KEYED;
+	case S_authen_action:
+	case S_authen_type:
+	case S_authen_service:
+	case S_authen_method:
+	case S_privlvl:
+	case S_vrf:
+#if defined(WITH_SSL)
+	case S_tls_conn_version:
+	case S_tls_conn_cipher:
+	case S_tls_peer_cert_issuer:
+	case S_tls_peer_cert_subject:
+	case S_tls_conn_cipher_strength:
+	case S_tls_peer_cn:
+	case S_tls_psk_identity:
+	case S_tls_client_cn:
+	case S_tls_client_cert_issuer:
+	case S_tls_client_cert_subject:
+#endif
+	case S_conn_protocol:
+	case S_conn_transport:
+	case S_client:
+	case S_clientaddress:
+	case S_clientdns:
+	case S_nacname:
+	case S_devicedns:
+	case S_nasname:
+	case S_deviceport:
+	case S_port:
+	case S_type:
+	case S_endpoint:
+	case S_user:
+	case S_user_original:
+	case S_service:
+	case S_protocol:
+	case S_dn:
+	case S_identity_source:
+	case S_memberof:
+	case S_server_name:
+	case S_server_port:
+	case S_server_address:
+	    return COND_KEYED;
 	default:
-	    return 0;
+	    return COND_NO_PATH;
 	}
     default:
-	return 0;
+	return COND_NO_PATH;
     }
 }
 
@@ -3986,8 +4112,10 @@ int parse_host_profile(struct sym *sym, tac_realm *r, tac_host *host)
     struct regex_scope scope = regex_scope_save();
     sym->env_valid = 1;
     if (setjmp(sym->env)) {
+	sym_free_alias_cursors(sym);
 	regex_scope_restore(&scope);
 	decrypt_free_values();
+	memwipe(sym->buf, sizeof(sym->buf));	// a profile can hold a device key, also in the last token
 	return -1;
     }
     sym_init(sym);
@@ -3998,6 +4126,7 @@ int parse_host_profile(struct sym *sym, tac_realm *r, tac_host *host)
     if (sym->code != S_eof)
 	parse_error_expect(sym, S_eof, S_unknown);
     regex_scope_restore(&scope);
+    memwipe(sym->buf, sizeof(sym->buf));
     return get_decrypt_values();
 }
 
@@ -4006,6 +4135,7 @@ int parse_user_profile(struct sym *sym, tac_user *user)
     struct regex_scope scope = regex_scope_save();
     sym->env_valid = 1;
     if (setjmp(sym->env)) {
+	sym_free_alias_cursors(sym);
 	regex_scope_restore(&scope);
 	decrypt_free_values();
 	return -1;
@@ -4044,7 +4174,9 @@ int parse_user_profile_fmt(struct sym *sym, tac_user *user, char *fmt, ...)
     sym->in = sym->tin = s;
     sym->len = sym->tlen = n;	// without the terminating NUL: sym_getchar() refuses a NUL
     int res = parse_user_profile(sym, user);
+    memwipe(s, (size_t) n);	// a profile can hold passwords, also in the last token in sym->buf
     free(s);
+    memwipe(sym->buf, sizeof(sym->buf));
     return res;
 }
 
@@ -4196,7 +4328,7 @@ static struct pwdat *parse_pw(struct sym *sym, mem_t *mem, int cry, tac_host *de
 	parse_error(sym, "type 7 password is malformed");
 
     size_t sb_len = strlen(sym->buf);
-    struct pwdat *pp = mem_alloc(mem, sizeof(struct pwdat) + sb_len);
+    struct pwdat *pp = alloc_secret(sym, mem, sizeof(struct pwdat) + sb_len);
     pp->type = sc;
     memcpy(pp->value, sym->buf, sb_len);
 #ifdef WITH_SSL
@@ -5827,13 +5959,13 @@ static void parse_host_attr(struct sym *sym, tac_realm *r, tac_host *host)
     case S_type6key:
 	sym_get(sym);
 	parse_secret(sym, S_equal);
-	host->type6key = mem_strdup(host->mem, sym->buf);
+	host->type6key = strdup_secret(sym, host->mem, sym->buf);
 	sym_get(sym);
 	break;
     case S_tacngkey:
 	sym_get(sym);
 	parse_secret(sym, S_equal);
-	host->tacngkey = mem_strdup(host->mem, sym->buf);
+	host->tacngkey = strdup_secret(sym, host->mem, sym->buf);
 	sym_get(sym);
 	break;
 #endif
@@ -6365,17 +6497,22 @@ static struct mavis_cond *tac_script_cond_parse_r(struct sym *sym, mem_t *mem, t
     if (depth > COND_DEPTH_MAX)
 	parse_error(sym, "Condition nested too deeply.");
     switch (sym->code) {
-    case S_leftbra:
-	sym_get(sym);
-	m = mavis_cond_add(mavis_cond_new(sym, mem, S_or), mem, tac_script_cond_parse_r(sym, mem, realm, user, depth + 1));
-	if (sym->code == S_and)
-	    m->type = S_and;
-	while (sym->code == S_and || sym->code == S_or) {
+    case S_leftbra:{
 	    sym_get(sym);
-	    m = mavis_cond_add(m, mem, tac_script_cond_parse_r(sym, mem, realm, user, depth + 1));
+	    u_int line = sym->line;
+	    m = tac_script_cond_parse_r(sym, mem, realm, user, depth + 1);
+	    // one condition in brackets is that condition: no list
+	    if (sym->code == S_and || sym->code == S_or) {
+		m = mavis_cond_add(mavis_cond_new(sym, mem, sym->code), mem, m);
+		m->line = line;
+	    }
+	    while (sym->code == S_and || sym->code == S_or) {
+		sym_get(sym);
+		m = mavis_cond_add(m, mem, tac_script_cond_parse_r(sym, mem, realm, user, depth + 1));
+	    }
+	    parse(sym, S_rightbra);
+	    return m;
 	}
-	parse(sym, S_rightbra);
-	return m;
     case S_exclmark:
 	sym_get(sym);
 	m = mavis_cond_add(mavis_cond_new(sym, mem, S_exclmark), mem, tac_script_cond_parse_r(sym, mem, realm, user, depth + 1));
@@ -6602,17 +6739,18 @@ static struct mavis_cond *tac_script_cond_parse_r(struct sym *sym, mem_t *mem, t
 		if (np) {
 		    m->type = S_net;
 		    m->s.rhs = np;
-		} else if (m->s.token == S_client || m->s.token == S_clientaddress) {
-		    struct in6_cidr *c = mem_alloc(mem, sizeof(struct in6_cidr));
-		    m->s.rhs = c;
-		    if (!v6_ptoh(&c->addr, &c->mask, sym->buf)) {
+		} else if (m->s.token == S_clientname) {
+		    parse_error_continue(sym, "Net '%s' not found. No client is in it.", sym->buf);
+		    m->type = S_false;
+		} else {
+		    struct in6_cidr c;
+		    if (v6_ptoh(&c.addr, &c.mask, sym->buf))
+			m->s.rhs = m->s.rhs_txt;	// text, compared with the client address text
+		    else {
 			m->type = S_address;
-			sym_get(sym);
-			return p ? p : m;
+			m->s.rhs = mem_copy(mem, &c, sizeof(c));
 		    }
 		}
-		if (!m->s.rhs)
-		    m->s.rhs = m->s.rhs_txt;
 		sym_get(sym);
 		return p ? p : m;
 	    }
@@ -6703,9 +6841,6 @@ static struct mavis_cond *tac_script_cond_parse_r(struct sym *sym, mem_t *mem, t
 	    {			//S_tilde
 		int errcode = 0;
 
-		if (m->s.token == S_clientname)
-		    parse_error(sym, "REGEX matching isn't supported for '%s'", codestring[m->s.token].txt);
-
 		if (m->s.token == S_radius) {
 		    struct rad_dict_attr *attr = (struct rad_dict_attr *) m->s.lhs;
 		    if (attr->type == S_integer || attr->type == S_time || attr->type == S_enum)
@@ -6716,6 +6851,8 @@ static struct mavis_cond *tac_script_cond_parse_r(struct sym *sym, mem_t *mem, t
 		    m->s.token = S_member;
 
 		m->type = S_regex;
+		if (cond_class(m) == COND_NO_PATH)
+		    parse_error(sym, "REGEX matching isn't supported for '%s'", codestring[m->s.token].txt);
 		sym->flag_parse_pcre = 1;
 		sym_get(sym);
 		m->s.rhs_txt = mem_strdup(mem, sym->buf);
@@ -6768,17 +6905,39 @@ static struct mavis_cond *tac_script_cond_parse_r(struct sym *sym, mem_t *mem, t
     return NULL;
 }
 
+// a leaf that the parser builds, but that tac_script_cond_eval() cannot evaluate, is a defect of the daemon
+static void cond_check(struct sym *sym, struct mavis_cond *m)
+{
+    if (!m)
+	return;
+    switch (m->type) {
+    case S_exclmark:
+    case S_and:
+    case S_or:
+	for (int i = 0; i < m->m.n; i++)
+	    cond_check(sym, m->m.e[i]);
+	break;
+    default:
+	if (cond_class(m) == COND_NO_PATH)
+	    parse_error(sym, "Condition [%s] %s '%s' has no evaluation.", codestring[m->s.token].txt, codestring[m->type].txt,
+			m->s.rhs_txt ? m->s.rhs_txt : "");
+    }
+}
+
 static struct mavis_cond *tac_script_cond_parse(struct sym *sym, mem_t *mem, tac_realm *realm, tac_user *user)
 {
     struct sym *cond_sym = NULL;
+    struct mavis_cond *m;
     if (sym_normalize_cond_start(sym, &cond_sym)) {
-	struct mavis_cond *m = tac_script_cond_parse_r(cond_sym, mem, realm, user, 0);
+	m = tac_script_cond_parse_r(cond_sym, mem, realm, user, 0);
 	report(NULL, LOG_DEBUG, DEBUG_PARSE_FLAG, "normalized condition: %s", cond_sym->in);
+	cond_check(cond_sym, m);
 	sym_child_free(cond_sym);
-	mavis_cond_optimize(&m, mem);	//FIXME
-	return m;
+    } else {
+	m = tac_script_cond_parse_r(sym, mem, realm, user, 0);
+	cond_check(sym, m);
     }
-    return tac_script_cond_parse_r(sym, mem, realm, user, 0);
+    return m;
 }
 
 static int tac_script_cond_eval_res(tac_session *session, struct mavis_cond *m, int res)
@@ -6847,6 +7006,14 @@ static int tac_mavis_cond_compare(tac_session *session, struct mavis_cond *m, ch
     return res;
 }
 
+// cond_class() has the leaf, but tac_script_cond_eval() has no case for it: a defect of the daemon
+static int cond_no_path(tac_session *session, struct mavis_cond *m)
+{
+    report(session, LOG_ERR, ~0, "line %u: condition [%s] %s has no evaluation", m->line, codestring[m->s.token].txt, codestring[m->type].txt);
+    session->not_cacheable = BISTATE_YES;
+    return tac_script_cond_eval_res(session, m, 0);
+}
+
 static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum token level)
 {
     int res = 0;
@@ -6855,7 +7022,10 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 
     if (!m)
 	return 0;
-    if (key_misses(m))
+    enum cond_class class = cond_class(m);
+    if (class == COND_NO_PATH)
+	return cond_no_path(session, m);
+    if (class == COND_NOT_KEYED)
 	session->not_cacheable = BISTATE_YES;
     switch (m->type) {
     case S_exclmark:
@@ -6886,11 +7056,10 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 		res = v6_contains(&((struct in6_cidr *) (m->s.rhs))->addr, ((struct in6_cidr *) (m->s.rhs))->mask, &session->nac_address);
 	    break;
 	case S_nas:
-	case S_device:
-	case S_deviceaddress:
 	    res = v6_contains(&((struct in6_cidr *) (m->s.rhs))->addr, ((struct in6_cidr *) (m->s.rhs))->mask, &session->ctx->device_addr);
+	    break;
 	default:
-	    ;
+	    return cond_no_path(session, m);
 	}
 	return tac_script_cond_eval_res(session, m, res);
     case S_host:
@@ -6903,7 +7072,9 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 	    struct in6_addr addr = session->ctx->device_addr;
 	    check_aggregate(session->ctx->realm, &addr, S_net);
 	    res = radix_lookup(net->nettree, &addr, NULL) ? -1 : 0;
-	} else if (session->nac_addr_valid) {
+	} else if (m->s.token != S_nac && m->s.token != S_client && m->s.token != S_clientname)
+	    return cond_no_path(session, m);
+	else if (session->nac_addr_valid) {
 	    tac_net *net = (tac_net *) (m->s.rhs);
 	    struct in6_addr addr = session->nac_address;
 	    check_aggregate(session->ctx->realm, &addr, S_net);
@@ -6913,6 +7084,8 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
     case S_time:
 	res = eval_timespec((struct mavis_timespec *) m->s.rhs, NULL);
 	return tac_script_cond_eval_res(session, m, res);
+    case S_false:
+	return tac_script_cond_eval_res(session, m, 0);
     case S_member:
 	if (session->user)
 	    res = tac_group_check(m->s.rhs, session->user->groups, NULL);
@@ -7050,12 +7223,17 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 	    v = &session->cmdline;
 	    break;
 	case S_nac:
+	case S_client:
 	case S_clientaddress:
 	    v = &session->nac_addr_ascii;
 	    break;
 	case S_nas:
+	case S_device:
 	case S_deviceaddress:
 	    v = &session->ctx->device_addr_ascii;
+	    break;
+	case S_aaa_protocol:
+	    v = &codestring[session->ctx->aaa_protocol];
 	    break;
 	case S_clientdns:
 	case S_nacname:
@@ -7123,6 +7301,10 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 	    for (tac_host * h = session->host; !res && h; h = h->parent)
 		res = tac_tag_regex_check(session, m, h->tags);
 	    return tac_script_cond_eval_res(session, m, res);
+	case S_usertag:
+	    if (session->user)
+		res = tac_tag_regex_check(session, m, session->user->tags);
+	    return tac_script_cond_eval_res(session, m, res);
 	case S_devicename:
 	case S_host:
 	    for (tac_host * h = session->host; !res && h; h = h->parent)
@@ -7188,7 +7370,8 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 		}
 	    }
 	    break;
-	default:;
+	default:
+	    return cond_no_path(session, m);
 	}
 	if (!v || !v->txt)
 	    return 0;
@@ -7196,9 +7379,9 @@ static int tac_script_cond_eval(tac_session *session, struct mavis_cond *m, enum
 	    v->len = strlen(v->txt);
 	res = tac_mavis_cond_compare(session, m, v->txt, v->len);
 	return tac_script_cond_eval_res(session, m, res);
-    default:;
+    default:
+	return cond_no_path(session, m);
     }
-    return 0;
 }
 
 #ifdef WITH_PCRE2
@@ -8337,11 +8520,6 @@ static char *tls_error(void)
     return e;
 }
 
-static int is_pkcs11_uri(const char *v)
-{
-    return v && !strncasecmp(v, PKCS11_PREFIX, PKCS11_PREFIX_LEN);	// a URI scheme is case-insensitive (RFC 3986 3.1)
-}
-
 // The text of a TLS value for a message, on every build.
 static const char *tls_location(const char *v)
 {
@@ -8695,6 +8873,9 @@ static SSL_CTX *ssl_init(struct realm *r, int dtls, int use_tls_psk)
 	report(NULL, LOG_ERR, ~0, "%s %d: SSL_CTX_new: %s", __func__, __LINE__, ERR_error_string(ERR_get_error(), NULL));
 	tac_exit(EX_OSERR);
     }
+#ifdef SSL_OP_CLEANSE_PLAINTEXT
+    SSL_CTX_set_options(ctx, SSL_OP_CLEANSE_PLAINTEXT);	// OpenSSL erases the plaintext of each record after the read
+#endif
     SSL_CTX_set_security_level(ctx, 2); // disables SHA-1; before the cipher list, which can set "@SECLEVEL"
     if (r->tls_ciphers && !SSL_CTX_set_cipher_list(ctx, r->tls_ciphers))
 	TLS_FAIL("tls ciphers \"%s\": SSL_CTX_set_cipher_list: %s", tls_location(r->tls_ciphers), tls_error());

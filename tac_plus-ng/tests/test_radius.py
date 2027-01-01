@@ -43,9 +43,9 @@ import time
 import unittest
 from unittest import mock
 
-from tactest import (LINUX, SOURCE, DaemonTestCase, Stub, config, features, ipv6_available, local_address,
-                     needs_loopback_net, needs_tcp_diag, needs_udp_diag, needs_unix_diag, needs_wchan, radius, tacacs,
-                     udp_diag_missing, wchan)
+from tactest import (LINUX, PARSE_ERROR_FIRST_LINE, SOURCE, DaemonTestCase, Stub, config, features, ipv6_available,
+                     local_address, needs_loopback_net, needs_tcp_diag, needs_udp_diag, needs_unix_diag, needs_wchan,
+                     radius, tacacs, udp_diag_missing, wchan)
 from tactest.crypto import challenge_response, mschapv2_challenge_hash, nt_hash
 from tactest.daemon import (alive, binary, bind_shared, children, cpu_seconds, free_udp_port, parse_only, sanitizer_env,
                             sanitizers, sock_diag, spawnd_queue, udp_sockets)
@@ -71,11 +71,12 @@ def daemon_cpu(d):
     for pid in children(d.pid):
         try:
             used += cpu_seconds(pid)
-        except (FileNotFoundError, ProcessLookupError):
+        except ProcessLookupError:
             pass    # the master waited for it: in its cutime
+    # the CPU time of the children that the master waited for is only in /proc/<pid>/stat
     with open("/proc/%d/stat" % d.pid) as f:
         fields = f.read().rsplit(")", 1)[1].split()
-    return used + sum(int(t) for t in fields[11:15]) / os.sysconf("SC_CLK_TCK")    # utime stime cutime cstime
+    return used + cpu_seconds(d.pid) + sum(int(t) for t in fields[13:15]) / os.sysconf("SC_CLK_TCK")    # cutime cstime
 
 
 def answers(reply, request, secret):
@@ -190,7 +191,7 @@ class TakenUdpPort(DaemonTestCase):
                 c.sendto(b"datagram %d" % i, ("127.0.0.1", port))
                 try:
                     data = other.recv(64)
-                except socket.timeout:
+                except TimeoutError:
                     self.fail("datagram %d did not come to the socket that held the port first" % i)
                 self.assertEqual(data, b"datagram %d" % i)
         # some systems give all these datagrams to the first socket: a bind without SO_REUSEPORT fails if spawnd holds the port
@@ -260,7 +261,7 @@ class UdpClientOfAnOldWorker(DaemonTestCase):
                 c.sock.settimeout(left)
                 try:
                     reply = radius.Packet.decode(c.sock.recv(65535))
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     return None
                 if answers(reply, req, c.secret):
                     return reply
@@ -2165,6 +2166,8 @@ class StringWithNul(DaemonTestCase):
 			if (radius[Calling-Station-Id] =~ /suffix$$/) set radius[Reply-Message] = "pcre suffix"
 			if (client.address =~ /^abc$$/) set radius[Reply-Message] = "client pcre"
 			if (client.address =~ "^abc$$") set radius[Reply-Message] = "client posix"
+			if (client == abc) set radius[Reply-Message] = "client text"
+			if (client =~ /^abc$$/) set radius[Reply-Message] = "client text pcre"
 			if (device.port =~ /^port42$$/) set radius[Reply-Message] = "port pcre"
 			if (radius[Calling-Station-Id] != "") set radius[Reply-Message] = "attribute not equal to empty"
 			if (client.address != "") set radius[Reply-Message] = "client not equal to empty"
@@ -2188,7 +2191,8 @@ class StringWithNul(DaemonTestCase):
         self.assertEqual(r.code_name, "Access-Accept", r)
         return r.get(radius.REPLY_MESSAGE)
 
-    ALL = [b"equal", b"posix", b"pcre", b"client pcre", b"client posix", b"port pcre", b"attribute not equal to empty", b"client not equal to empty"]
+    ALL = [b"equal", b"posix", b"pcre", b"client pcre", b"client posix", b"client text", b"client text pcre", b"port pcre",
+           b"attribute not equal to empty", b"client not equal to empty"]
 
     def test_without_nul(self):
         self.assertEqual(self.messages(b"abc"), self.ALL)
@@ -2272,8 +2276,8 @@ class RealmOnUdpListener(DaemonTestCase):
 class ProtocolProbes:
     """One TACACS+ PAP, RADIUS over UDP or RADIUS/TCP request to a listener; DaemonTestCase mixin."""
 
-    def tacacs_answers(self, listener=None):
-        return self.connect(listener=listener).pap("alice", "alicepw").ok
+    def tacacs_answers(self, listener=None, daemon=None):
+        return self.connect(daemon=daemon, listener=listener).pap("alice", "alicepw").ok
 
     def tacacs_refused(self, listener):
         c = self.connect(listener=listener, timeout=CLOSE_TIMEOUT)
@@ -2284,8 +2288,8 @@ class ProtocolProbes:
         c = self.radius(SECRET, listener=listener, source=NAS, timeout=2.0)
         return c.access_request("alice", "alicepw", message_authenticator=True).code_name
 
-    def radius_tcp(self, listener=None):
-        c = self.radius(SECRET, tcp=True, listener=listener, source=NAS, timeout=CLOSE_TIMEOUT)
+    def radius_tcp(self, listener=None, daemon=None):
+        c = self.radius(SECRET, daemon=daemon, tcp=True, listener=listener, source=NAS, timeout=CLOSE_TIMEOUT)
         return c.access_request("alice", "alicepw", message_authenticator=True).code_name
 
     def assert_radius_refused(self, request, listener):
@@ -2620,7 +2624,7 @@ class DaclName:
     UDP = True
 
     def download(self, user, name):
-        off = self.daemon.log_size("rad-access")
+        off = self.daemon.log_end("rad-access")
         r = self.radius(SECRET, source=NAS).access_request(
             user, "", message_authenticator=True,
             attributes=[(VENDOR_SPECIFIC, struct.pack("!IBB", CISCO_VENDOR, 1, len(ACL_DOWNLOAD) + 2) + ACL_DOWNLOAD)])
@@ -3030,6 +3034,100 @@ def dacl_pairs(r):
         if vendor == CISCO_VENDOR and vtype == 1:
             out.append(vsa[6:4 + vlen].decode())
     return out
+
+
+RESULT_LOG = """
+	log result {
+		destination = "$tmp/result.log"
+		radius.access format = "$${user} $${result} $${hint}"
+	}
+	radius.access log = result
+"""
+
+
+@needs_loopback_net
+class AccessLogResult(DaemonTestCase):
+    """The access log gives the result and the hint of the reply that the client gets."""
+
+    CONFIG = """
+	include = "%s"
+	device radius-nas {
+		address = 127.0.0.6
+		key = tactest
+		radius.key = %s
+	}
+	user bob {
+		password login = clear bobpw
+		password pap = login
+		password chap = clear bobpw
+	}
+	profile denied { script { deny } }
+	ruleset { rule { script { profile = denied permit } } }
+	dacl acl-voice { data = "permit ip any any" }
+""" % (DICTIONARY, SECRET) + BIG_DACL + RESULT_LOG
+    UDP = True
+
+    def logged(self, offset, user):
+        """The lines of user from offset on, after the time stamp."""
+        log = self.daemon.wait_log("result", " %s " % user, offset=offset)
+        return [line.split(" ", 3)[3] for line in log.splitlines()]
+
+    def test_profile_deny(self):
+        """A deny of the profile script is logged as "denied by ACL", not with the "succeeded" of the password check."""
+        authorize_only = radius.Packet(radius.ACCESS_REQUEST)
+        authorize_only.attributes = [(radius.USER_NAME, b"bob"), (SERVICE_TYPE, AUTHORIZE_ONLY)]
+        for what, request in (("pap", lambda c: c.access_request("bob", "bobpw", message_authenticator=True)),
+                              ("chap", lambda c: c.chap_request("bob", "bobpw", message_authenticator=True)),
+                              ("authorize-only", lambda c: c.exchange(authorize_only, message_authenticator=True))):
+            with self.subTest(what=what):
+                offset = self.daemon.log_end("result")
+                r = request(self.radius(SECRET, source=NAS))
+                self.assertEqual(r.code_name, "Access-Reject", r)
+                self.assertEqual(self.logged(offset, "bob"), ["bob deny denied by ACL"])
+
+    def test_dacl(self):
+        """A dACL page is logged as "permit": the reply is Access-Accept, or Access-Challenge for the next page."""
+        for user, name, code in (("#ACSACL#acl-voice-00000000", "acl-voice", "Access-Accept"),
+                                 ("#ACSACL#bigacl-00000000", "bigacl", "Access-Challenge")):
+            with self.subTest(user=user):
+                offset = self.daemon.log_end("result")
+                r = dacl_download(self, user)
+                self.assertEqual(r.code_name, code, r)
+                self.assertEqual(self.logged(offset, name), [name + " permit succeeded"])
+
+    def test_unknown_dacl(self):
+        offset = self.daemon.log_end("result")
+        r = dacl_download(self, "#ACSACL#missing-00000000")
+        self.assertEqual(r.code_name, "Access-Reject", r)
+        self.assertEqual(self.logged(offset, "missing"), ["missing deny failed"])
+
+    def test_dacl_state_after_the_last_entry(self):
+        """A State past the last entry of the dACL gets an Access-Reject, not an empty Access-Challenge."""
+        marker = struct.pack("!IBB", CISCO_VENDOR, 1, len(ACL_DOWNLOAD) + 2) + ACL_DOWNLOAD
+        for state in (1, 99):
+            with self.subTest(state=state):
+                offset = self.daemon.log_end("result")
+                r = self.radius(SECRET, source=NAS).access_request("#ACSACL#acl-voice-00000000", "", message_authenticator=True,
+                                                                   attributes=[(VENDOR_SPECIFIC, marker),
+                                                                               (radius.STATE, struct.pack("!I", state))])
+                self.assertEqual(r.code_name, "Access-Reject", r)
+                self.assertEqual(self.logged(offset, "acl-voice"), ["acl-voice deny failed"])
+
+
+@needs_loopback_net
+class AccessLogResultMalformedDacl(DaemonTestCase):
+    """A malformed list in the MAVIS answer to a dACL request: the reply is Access-Reject, and the log says "deny"."""
+
+    CONFIG = Stub.module(childs=(1, 1)) + AccessLogResult.CONFIG + "\tuser backend = mavis\n"
+    UDP = True
+
+    def test_static_dacl(self):
+        Stub(self.daemon).set(users={"acl-voice": {"non_ack": {"member": '"ops",'}}}, result={"acl-voice:DACL": "NAK"})
+        offset = self.daemon.log_end("result")
+        r = dacl_download(self, "#ACSACL#acl-voice-00000000")
+        self.assertEqual(r.code_name, "Access-Reject", r)
+        self.assertEqual(AccessLogResult.logged(self, offset, "acl-voice"),
+                         ["acl-voice deny failed [%s]" % PARSE_ERROR_FIRST_LINE])
 
 
 # entry 1 and entry 10 ("#10=" is one byte longer) at the largest value that fits

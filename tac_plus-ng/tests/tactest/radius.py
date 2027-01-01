@@ -360,7 +360,7 @@ class Client:
                 return self.sock.recv(65535)
             head = self._exact(4)
             return head + self._exact(struct.unpack("!H", head[2:4])[0] - 4)
-        except socket.timeout:
+        except TimeoutError:
             raise TimeoutError("no RADIUS reply from the daemon within %.1f s" % self.timeout)
 
     def exchange(self, request, message_authenticator=False):

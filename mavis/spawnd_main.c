@@ -285,11 +285,11 @@ const u_char *scm_secret(void)
     return secret_ok ? secret : NULL;
 }
 
-int spawnd_note_listener(sockaddr_union *sa __attribute__((unused)), void *data)
+int spawnd_note_listener(sockaddr_union *sa, void *data)
 {
     spawnd_data.listener_arr = Xrealloc(spawnd_data.listener_arr, (spawnd_data.listeners_max + 1) * sizeof(struct spawnd_context *));
     spawnd_data.listener_arr[spawnd_data.listeners_max] = (struct spawnd_context *) data;
-    memcpy(&spawnd_data.listener_arr[spawnd_data.listeners_max++]->sa, sa, sizeof(sockaddr_union));
+    memcpy(&spawnd_data.listener_arr[spawnd_data.listeners_max++]->sa, sa, su_len(sa));	// getaddrinfo() gives only the bytes of its family
     return 0;
 }
 
@@ -1061,8 +1061,13 @@ int spawnd_main(int argc, char **argv, char **envp, char *id)
     debug_setpid();
 #endif				/* DEBUG */
 
-    if (spawnd_data.pidfile && !(common_data.pidfile = pid_write(spawnd_data.pidfile)))
-	logerr("pid_write(%s) (%s:%d)", spawnd_data.pidfile, __FILE__, __LINE__);
+    int pid_locked;
+    if (spawnd_data.pidfile && !(common_data.pidfile = pid_write(spawnd_data.pidfile, &pid_locked))) {
+	if (pid_locked)
+	    logmsg("pid_write(%s): another process holds the lock, the file stays as it is", spawnd_data.pidfile);
+	else
+	    logerr("pid_write(%s) (%s:%d)", spawnd_data.pidfile, __FILE__, __LINE__);
+    }
 
     common_data.io = io_init();
 

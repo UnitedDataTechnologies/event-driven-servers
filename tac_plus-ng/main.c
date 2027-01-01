@@ -74,12 +74,6 @@ static const char rcsid[] __attribute__((used)) = "$Id$";
 
 struct config config = { 0 };	/* configuration data */
 
-static void die(int signum)
-{
-    report(NULL, LOG_INFO, ~0, "Received signal %d, shutting down.", signum);
-    tac_exit(EX_OK);
-}
-
 #define DTLS_PENDING_SECONDS 5	// one HelloRetryRequest round trip, and two resends of the ClientHello (1 s, 2 s)
 #if defined(WITH_SSL) && defined(DTLS1_3_VERSION) && !defined(OPENSSL_IS_BORINGSSL)
 #define DTLS_PENDING		// a DTLS 1.3 handshake, or one of a ClientHello in fragments, waits for the ClientHello with the cookie in its worker
@@ -356,7 +350,7 @@ static int udp_idle(struct context *ctx)
 static void periodics_ctx(struct context *ctx, int cur __attribute__((unused)))
 {
     if (ctx->dtls_pending) {	// DTLS_PENDING_SECONDS after the last event, no ClientHello with the cookie
-	if (ctx->mavis_pending && !die_when_idle) {	// no time limit for the device lookup, as for other contexts; a full table ends the oldest
+	if (ctx->mavis_pending && !die_when_idle) {	// no time limit for the device lookup: a full table ends the oldest
 	    io_sched_renew_proc(ctx->io, ctx, (void *) periodics_ctx);
 	    return;
 	}
@@ -393,7 +387,7 @@ static void periodics_ctx(struct context *ctx, int cur __attribute__((unused)))
 
     if (ctx->udp_drain && !ctx->out && !ctx->delayed && !RB_first(ctx->sessions) && ctx->eap_hold_until < io_now.tv_sec)	// the last session expired
 	cleanup(ctx, ctx->sock);
-    else if ((ctx->host->cleanup_when_idle == TRISTATE_YES) && !ctx->out && !ctx->delayed &&
+    else if ((ctx->host->cleanup_when_idle == TRISTATE_YES) && !ctx->out && !ctx->delayed && !ctx->mavis_pending &&	// not while the device lookup waits
 	!RB_first(ctx->sessions) && !RB_first(ctx->shellctxcache) &&
 	ctx->eap_hold_until < io_now.tv_sec)
 	cleanup(ctx, ctx->sock);
@@ -446,8 +440,7 @@ int main(int argc, char **argv, char **envp)
     if (common_data.parse_only)
 	tac_exit(EX_OK);
 
-    signal(SIGTERM, die);
-    signal(SIGPIPE, SIG_IGN);
+    setup_signals();
 
     if (common_data.debug & DEBUG_TACTRACE_FLAG)
 	fprintf(stderr, "Version: " VERSION "\n");
@@ -461,7 +454,6 @@ int main(int argc, char **argv, char **envp)
 
     setup_sig_segv(common_data.coredumpdir, common_data.gcorepath, common_data.debug_cmd);
 
-    setup_signals();
     if (common_data.singleprocess) {
 	common_data.scm_accept = accept_control_singleprocess;
 	common_data.scm_udpdata = accept_control_udp_singleprocess;
@@ -705,6 +697,9 @@ static void catchhup(int i __attribute__((unused)))
     if (ctx_spawnd) {
 	scm_send_dying(ctx_spawnd->sock);	// spawnd drops this worker and its users
 	retire_spawnd();
+    } else if (common_data.singleprocess) {	// spawnd in this process closes its listeners
+	struct scm_data sd = {.type = SCM_DYING };
+	common_data.scm_send_msg(-1, &sd, -1);
     }
     die_when_idle = -1;
     report(NULL, LOG_INFO, ~0, "SIGHUP: No longer accepting new connections.");
@@ -712,13 +707,14 @@ static void catchhup(int i __attribute__((unused)))
 
 static void setup_signals()
 {
+    // block first: the handlers run only in process_signals(), not in syslog() or malloc()
+    sigfillset(&master_set);
+    sigdelset(&master_set, SIGSEGV);
+    sigprocmask(SIG_SETMASK, &master_set, NULL);
     signal(SIGPIPE, SIG_IGN);
     signal(SIGCHLD, SIG_IGN);
     signal(SIGHUP, catchhup);
     signal(SIGTERM, catchhup);
-    sigfillset(&master_set);
-    sigdelset(&master_set, SIGSEGV);
-    sigprocmask(SIG_SETMASK, &master_set, NULL);
 }
 
 static tac_realm *set_sd_realm(int, struct scm_data_accept_ext *);
@@ -1235,7 +1231,11 @@ int tls_data_has_cert(struct tls_data *tls_data)
 static char *san_value(mem_t *mem, const ASN1_STRING *s)
 {
     const u_char *d = ASN1_STRING_get0_data(s);
+#if OPENSSL_VERSION_NUMBER < 0x40100000
     int len = ASN1_STRING_length(s);
+#else
+    int len = ASN1_STRING_get_length(s);
+#endif
     for (int i = 0; i < len; i++)
 	if (d[i] < 0x20 || d[i] == 0x7f)
 	    return NULL;
@@ -1368,12 +1368,10 @@ void fill_tls_data(mem_t *mem, struct tls_data *tls_data, X509 *cert, int san_to
 	    BUF_MEM *bptr;
 	    BIO_get_mem_ptr(bio, &bptr);
 	    char *pem_str = mem_alloc(mem, bptr->length + 1);
-	    if (pem_str) {
-		memcpy(pem_str, bptr->data, bptr->length);
-		pem_str[bptr->length] = '\0';
-		tls_data->tls_peer_chain.txt = pem_str;
-		tls_data->tls_peer_chain.len = bptr->length;
-	    }
+	    memcpy(pem_str, bptr->data, bptr->length);
+	    pem_str[bptr->length] = '\0';
+	    tls_data->tls_peer_chain.txt = pem_str;
+	    tls_data->tls_peer_chain.len = bptr->length;
 	}
         BIO_free(bio);
 	bio = NULL;
@@ -1588,9 +1586,9 @@ static void accept_control_tls(struct context *ctx, int cur)
 				if (x) {
 				    BIO *bio = BIO_new(BIO_s_mem());
 
-				    size_t buf_len = 0;
-				    if (X509_NAME_print_ex(bio, x, 0, XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_SPC_EQ | ASN1_STRFLGS_ESC_QUOTE) != 1) {
-					buf_len = BIO_read(bio, buf, sizeof(buf) - 1);
+				    // X509_NAME_print_ex() returns the number of bytes it printed (0 for an empty name), or -1
+				    if (bio && X509_NAME_print_ex(bio, x, 0, XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_SPC_EQ | ASN1_STRFLGS_ESC_QUOTE) > 0) {
+					int buf_len = BIO_read(bio, buf, sizeof(buf) - 1);
 					if (buf_len > 0) {
 					    buf[buf_len] = 0;
 					    report(&session, LOG_DEBUG, DEBUG_NET_FLAG, "cert subject: %s", buf);
@@ -1608,12 +1606,12 @@ static void accept_control_tls(struct context *ctx, int cur)
 			    }
 
 			    x = X509_get_issuer_name(cer);
+			    int cert_issuer_len = 0;
+			    char *cert_issuer = NULL;
 			    if (x) {
 				BIO *bio = BIO_new(BIO_s_mem());
 
-				size_t cert_issuer_len = 0;
-				char *cert_issuer = NULL;
-				if (X509_NAME_print_ex(bio, x, 0, XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_SPC_EQ | ASN1_STRFLGS_ESC_QUOTE) != 1) {
+				if (bio && X509_NAME_print_ex(bio, x, 0, XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_SPC_EQ | ASN1_STRFLGS_ESC_QUOTE) > 0) {
 				    cert_issuer_len = BIO_read(bio, buf, sizeof(buf) - 1);
 				    if (cert_issuer_len > 0) {
 					cert_issuer = buf;
@@ -1636,6 +1634,11 @@ static void accept_control_tls(struct context *ctx, int cur)
 				    }
 				}
 			    }
+			    if (!cert_issuer && !aki_len) {	// an empty or unprintable issuer name: no CRL directory to check
+				reject_conn(ctx, "cert issuer name not printable", __func__, __LINE__);
+				X509_free(cert);
+				return;
+			    }
 			    *p++ = '/';
 
 #if OPENSSL_VERSION_NUMBER < 0x40100000
@@ -1656,6 +1659,12 @@ static void accept_control_tls(struct context *ctx, int cur)
 			    report(&session, LOG_DEBUG, DEBUG_NET_FLAG, "revocation check: %s", crlfile);
 			    if (!access(crlfile, F_OK)) {
 				reject_conn(ctx, (i < 0) ? "peer cert revoked" : "ca cert revoked", __func__, __LINE__);
+				X509_free(cert);
+				return;
+			    }
+			    if (errno != ENOENT) {	// only a missing file means "not listed"
+				report(NULL, LOG_ERR, ~0, "revocation check: %s: %s", crlfile, strerror(errno));
+				reject_conn(ctx, "crl-dir lookup failed", __func__, __LINE__);
 				X509_free(cert);
 				return;
 			    }
@@ -2110,34 +2119,18 @@ static int check_rpk(struct context *ctx, tac_host *h)
 
 #endif
 
-static tac_realm *set_sd_realm(int s __attribute__((unused)), struct scm_data_accept_ext *sd)
+static tac_realm *set_sd_realm(int s, struct scm_data_accept_ext *sd)
 {
-#ifdef VRF_BINDTODEVICE
+    // Reminder to myself:
+    //      sysctl -w net.ipv4.tcp_l3mdev_accept=1
+    // is the "vrf-also" variant in case the spawnd configuration wasn't adjusted to use VRFs.
     if (s > 0) {
-	// Reminder to myself:
-	//      sysctl -w net.ipv4.tcp_l3mdev_accept=1
-	// is the "vrf-also" variant in case the spawnd configuration wasn't adjusted to use VRFs.
-	socklen_t opt_len = sizeof(sd->vrf);
-	*sd->vrf = 0;
-	if (getsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, (u_char *) sd->vrf, &opt_len))
-	    report(NULL, LOG_ERR, ~0, "getsockopt(SO_BINDTODEVICE) failed at %s:%d: %s", __FILE__, __LINE__, strerror(errno));
-	else if (opt_len > 0) {
-	    if (!sd->vrf[opt_len - 1])
-		opt_len--;
-	    sd->vrf_len = opt_len;
-	}
-    }
-#endif
-#ifdef VRF_RTABLE
-    if (s > 0) {
-	unsigned int opt;
-	socklen_t optlen = sizeof(opt);
-	if (getsockopt(s, SOL_SOCKET, SO_RTABLE, &opt, &optlen))
-	    report(NULL, LOG_ERR, ~0, "getsockopt(SO_RTABLE) failed at %s:%d: %s", __FILE__, __LINE__, strerror(errno));
+	int len = socket_vrf(s, sd->vrf, sizeof(sd->vrf));
+	if (len < 0)
+	    report(NULL, LOG_ERR, ~0, "getsockopt() for the VRF failed at %s:%d: %s", __FILE__, __LINE__, strerror(errno));
 	else
-	    sd->vrf_len = snprintf(sd->vrf, sizeof(sd->vrf), "%u", opt);
+	    sd->vrf_len = len;
     }
-#endif
 
     tac_realm *r = config.default_realm;
 
@@ -2226,7 +2219,7 @@ static void accept_control_common(int s, struct scm_data_accept_ext *sd_ext, soc
     if (getpeername(s, &peer.sa, &peer_len)) {
 	// error path
 	report(NULL, LOG_DEBUG, DEBUG_PACKET_FLAG, "getpeername: %s", strerror(errno));
-	io_close(common_data.io, s);
+	close(s);		// not registered with the event loop yet
 	free_inject_list(inject_buf);
 
 	if (first != DTLS_FIRST_PENDING)
@@ -2356,6 +2349,8 @@ static void accept_control_common(int s, struct scm_data_accept_ext *sd_ext, soc
 	return;
     }
 
+    if (!ctx->dtls_pending)	// the connection timeouts apply while the device lookup waits
+	io_sched_add(ctx->io, ctx, (void *) periodics_ctx, 60, 0);
     complete_host_mavis(ctx);
 }
 
@@ -3600,6 +3595,35 @@ static void udp_accept(int s, struct scm_data_accept_ext *sd_ext, tac_realm *r, 
     accept_control_common(s, sd_ext, NULL, b, first);
 }
 
+// The warning for a TCP (or SCTP) listener that can take TACACS+ and RADIUS because nothing limits it
+static void check_listener_protocols(struct scm_data_listener *l)
+{
+    if (l->sd.aaa_protocol != S_unknown || l->sd.socktype == SOCK_DGRAM || !rad_dict_initialized())
+	return;
+    struct scm_data_accept_ext sd_ext = {.sd = l->sd,.vrf_len = strnlen(l->vrf, sizeof(l->vrf)) };
+    memcpy(sd_ext.vrf, l->vrf, sd_ext.vrf_len);
+    tac_realm *r = set_sd_realm(-1, &sd_ext);
+    int plain = 1, tls = 0;
+#ifdef WITH_SSL
+    // as accept_control_common(): a TLS listener takes plain connections, and a plain listener TLS, by auto-detection only
+    int autodetect = tls_autodetect_on(r, l->sd.flags);
+    plain = !l->sd.tls_versions || autodetect;
+    tls = l->sd.tls_versions || autodetect;
+#endif
+    // not checked: TLS versions and certificates, and the settings of a device (bug compatibility, target-realm)
+    int tacacs = (plain && r->allowed_protocol_tacacs_tcp == TRISTATE_YES) || (tls && r->allowed_protocol_tacacs_tls == TRISTATE_YES);
+    int radius = (plain && r->allowed_protocol_radius_tcp == TRISTATE_YES) || (tls && r->allowed_protocol_radius_tls == TRISTATE_YES);
+    if (!tacacs || !radius)
+	return;
+    char buf[sizeof(l->sa)];
+    char *addr = su_ntoa(&l->sa, buf, sizeof(buf));
+    if (l->sa.sa.sa_family == AF_UNIX)
+	report(NULL, LOG_WARNING, ~0, "listener %s accepts TACACS+ and RADIUS; set \"aaa.protocol\" to limit it", addr ? addr : "-");
+    else
+	report(NULL, LOG_WARNING, ~0, "listener [%s]:%d accepts TACACS+ and RADIUS; set \"aaa.protocol\" to limit it", addr ? addr : "-",
+	       su_get_port(&l->sa));
+}
+
 static void accept_control(struct context *ctx, int cur)
 {
     int s = -1;
@@ -3607,6 +3631,7 @@ static void accept_control(struct context *ctx, int cur)
     union {
 	struct scm_data_accept sd;
 	struct scm_data_udp sd_udp;
+	struct scm_data_listener listener;
 	u_char buf[SCM_UDP_DATA_MAX + sizeof(struct scm_data_udp)];
     } u;
 
@@ -3634,6 +3659,9 @@ static void accept_control(struct context *ctx, int cur)
 	    retire_spawnd();
 	} else
 	    cleanup_spawnd(ctx, cur);
+	return;
+    case SCM_LISTENER:
+	check_listener_protocols(&u.listener);
 	return;
     case SCM_UDPDATA:{
 	    sd_ext.sd_udp = u.sd_udp;

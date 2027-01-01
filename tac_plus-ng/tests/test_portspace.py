@@ -567,6 +567,119 @@ class HostMode(unittest.TestCase):
         self.assertIn("another test run uses the ports of this network namespace", p.stdout)
 
 
+# in a user, network and pid namespace of its own: a host-mode controller starts a worker and a late worker, gets
+# SIGKILL, then a new run, the late worker and a new run after the end of the worker try to take the ports
+ORPHAN_WORKER = LOAD_PORTSPACE + """import signal
+import subprocess
+import sys
+import time
+mode, go = sys.argv[1], sys.argv[2]
+host = 'portspace._private = lambda target: "host mode for the test"\\n'
+if mode == "controller":
+    exec(host)
+    portspace.enter()
+    for kind in ("worker", "late"):
+        subprocess.Popen([sys.executable, "-c", sys.argv[3], kind, go])
+    signal.pause()
+elif mode == "worker":
+    portspace.enter()
+    print("worker", os.getpid(), flush=True)
+    signal.pause()
+elif mode == "late":    # it enters after the end of its controller
+    print("late", os.getpid(), flush=True)
+    while not os.path.exists(go):
+        time.sleep(0.01)
+    try:
+        portspace.enter()
+        print("late entered", flush=True)
+    except RuntimeError as e:
+        print("late refused", e, flush=True)
+elif mode == "new run":
+    exec(host)
+    try:
+        portspace.enter()
+        print("mutex")
+    except RuntimeError as e:
+        print("refused", e)
+else:   # the driver, pid 1 of the namespace: its end ends the other processes
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TACTEST_PORT_")}
+    controller = subprocess.Popen([sys.executable, "-c", sys.argv[3], "controller", go, sys.argv[3]],
+                                  stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, env=env)
+    pids = dict(controller.stdout.readline().split() for _ in range(2))
+    os.kill(controller.pid, signal.SIGKILL)
+    controller.wait()
+
+    def new_run():
+        return subprocess.run([sys.executable, "-c", sys.argv[3], "new run", go], stdout=subprocess.PIPE, text=True,
+                              env=env).stdout.strip()
+    print("beside", new_run().replace("processes: %s" % pids["worker"], "processes: <worker>"), flush=True)
+    open(go, "w").close()
+    print(controller.stdout.readline().strip(), flush=True)
+    os.kill(int(pids["worker"]), signal.SIGKILL)
+    while True:     # a zombie of this process has closed its sockets
+        try:
+            with open("/proc/%s/stat" % pids["worker"]) as f:
+                if f.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    break
+        except FileNotFoundError:
+            break
+        time.sleep(0.01)
+    print("after", new_run(), flush=True)
+"""
+UNSHARE_NET_PID = ["unshare", "--user", "--map-current-user", "--net", "--pid", "--fork", "--kill-child", "--mount-proc"]
+
+
+@unittest.skipUnless(LINUX and shutil.which("unshare"), "the host-mode mutex is for Linux; unshare")
+class OrphanWorker(unittest.TestCase):
+    def test_new_run_waits_for_the_processes_of_the_run(self):
+        """After the controller got SIGKILL, its worker holds the ports: a new run fails until the worker ends. A worker
+        that enters after the end of the controller fails."""
+        probe = subprocess.run(UNSHARE_NET_PID + ["true"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        if probe.returncode:
+            self.skipTest("no namespaces of its own: %s" % probe.stdout.decode("utf-8", "replace").strip())
+        tmp = tempfile.mkdtemp(prefix="tactest-orphan-")      # also the counter files of the controller (SIGKILL)
+        self.addCleanup(shutil.rmtree, tmp)
+        p = subprocess.run(UNSHARE_NET_PID + [sys.executable, "-c", ORPHAN_WORKER, "driver", os.path.join(tmp, "go"),
+                                              ORPHAN_WORKER], cwd=HERE, env=new_run_env(TACTEST_WORKDIR=tmp),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(p.stdout.splitlines(), [
+            "beside refused another test run uses the ports of this network namespace (host mode: host mode for the "
+            "test); its processes: <worker>",
+            "late refused the controller of this test run ended: its host-mode mutex is gone",
+            "after mutex"], p.stdout)
+
+
+@unittest.skipUnless(LINUX, "/proc/net/unix")
+class AbstractNames(unittest.TestCase):
+    def test_name_with_any_bytes(self):
+        """A socket of another program can have any bytes in its abstract name."""
+        name = b"tactest-\xff-" + uuid.uuid4().hex.encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.bind(b"\0" + name)
+            self.assertEqual(portspace._abstract_names().get(b"@" + name), os.fstat(s.fileno()).st_ino)
+
+
+@unittest.skipUnless(LINUX and shutil.which("unshare"), "user namespaces are for Linux; unshare")
+class UserNamespaceLimit(unittest.TestCase):
+    def enter(self, limit):
+        """The port space of a new run in a user namespace with this limit of user namespaces."""
+        code = LOAD_PORTSPACE + "portspace.enter()\nprint(os.environ[portspace.SPACE])\n"
+        p = subprocess.run(["unshare", "--user", "--map-root-user", "sh", "-c",
+                            'echo %d > /proc/sys/user/max_user_namespaces && exec "$@"' % limit, "sh",
+                            sys.executable, "-c", code], cwd=HERE, env=new_run_env(TACTEST_SAMBA_DC=None),
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        return p.returncode, p.stdout
+
+    def test_one_free_namespace(self):
+        """At the limit of user namespaces with one free namespace, the run waits until the kernel freed the namespace
+        of the probe child, and then makes its own."""
+        free = self.enter(10)
+        if free != (0, "private\n"):
+            self.skipTest("no private port space in a user namespace with a limit of its own: %s" % (free,))
+        self.assertEqual(self.enter(1), (0, "private\n"))
+
+
 ENTER_FAILS = """import os
 import sys
 try:

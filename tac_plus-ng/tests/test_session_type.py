@@ -54,7 +54,7 @@ class PacketOfAnotherType(DaemonTestCase):
         return s
 
     def check(self, pkt, log, request):
-        offset = self.daemon.log_size(log)
+        offset = self.daemon.log_end(log)
         c = self.connect_single()
         s = self.open_login(c)
         s.send(pkt)

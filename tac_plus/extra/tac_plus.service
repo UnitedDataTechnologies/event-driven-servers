@@ -16,6 +16,30 @@ ExecStart=/usr/local/sbin/tac_plus -f /usr/local/etc/tac_plus.cfg
 KillMode=process
 Restart=always
 ExecReload=/bin/kill -HUP $MAINPID
+# Core files can hold keys and passwords. For "coredump directory", set LimitCORE=infinity.
+LimitCORE=0
+# The daemon starts as root, but keeps only these capabilities.
+# See "Running with fewer privileges" in the tac_plus-ng manual.
+# Ports below 1024:
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# userid and groupid (spawn section, tac_plus section, MAVIS modules):
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+# Listener vrf on Linux before 5.7:
+CapabilityBoundingSet=CAP_NET_RAW
+# Files with a mode that does not let root read them (a file of the worker user, /etc/shadow with mode 0000):
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+# Password change with pam_unix (group of the new /etc/shadow):
+CapabilityBoundingSet=CAP_CHOWN
+# Audit records of PAM:
+CapabilityBoundingSet=CAP_AUDIT_WRITE
+# To start the daemon without root, set these and remove userid and groupid (see the same manual section):
+#User=tacacs
+#Group=tacacs
+#AmbientCapabilities=CAP_NET_BIND_SERVICE
+# More limits, to adapt to the site (same manual section):
+#NoNewPrivileges=yes
+#ProtectSystem=strict
+#ReadWritePaths=/var/log/tac_plus /run
 
 [Install]
 WantedBy=multi-user.target

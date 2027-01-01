@@ -326,8 +326,13 @@ int main(int argc, char **argv, char **envp)
     debug_setpid();
 #endif				/* DEBUG */
 
-    if (pidfile && !(common_data.pidfile = pid_write(pidfile)))
-	logerr("pid_write(%s) (%s:%d)", pidfile, __FILE__, __LINE__);
+    int pid_locked;
+    if (pidfile && !(common_data.pidfile = pid_write(pidfile, &pid_locked))) {
+	if (pid_locked)
+	    logmsg("pid_write(%s): another process holds the lock, the file stays as it is", pidfile);
+	else
+	    logerr("pid_write(%s) (%s:%d)", pidfile, __FILE__, __LINE__);
+    }
 
     if (stat_period) {
 	struct statistics *s = Xcalloc(1, sizeof(struct statistics));

@@ -2,7 +2,7 @@ MAVIS - Modular Attribute-Value Interchange System
 
 Marc Huber
 
-   $Id: f6007925d2890d440ed2e3dcf886237c9182bc93 $
+   $Id: 44db3637358532ff15f0c7e5ad84e1937a40ed7c $
      __________________________________________________________
 
    Table of Contents
@@ -526,6 +526,22 @@ expire FTP = 0
    implemented as easy-to-deploy Perl programs. Plus, you're
    likely to get get parallelism for free.
 
+   The memory of a backend holds passwords. Without coredump
+   directory in the configuration of the daemon, the module starts
+   each backend with a core file size limit (RLIMIT_CORE) of 0,
+   for the soft limit and for the hard limit, and with the
+   environment variable MAVIS_NODUMP=1. On Linux, with this
+   variable, the C backends (ldapmavis-mt, pammavis, pammavis-mt,
+   radmavis, radmavis-mt) and the Python backends (mavis.py) clear
+   their dumpable flag (prctl(PR_SET_DUMPABLE)) at their start.
+   The Python backends need the ctypes module for this. Then the
+   kernel writes no core file for them, also not to a program in
+   kernel.core_pattern. Other processes of the same user cannot
+   read their memory. The Perl backends keep the flag. With
+   coredump directory, a backend gets the limits of the daemon
+   process, no MAVIS_NODUMP, and keeps the flag. The external-mt
+   module does the same.
+
    A program writes the list attributes (TACMEMBER, MEMBEROF,
    SSHKEY, SSHKEYHASH and SSHKEYID) as a comma separated list of
    values in double quotes, e.g. "admins","a \"quoted\" name". In
@@ -634,9 +650,10 @@ expire FTP = 0
    fallback applies if it is configured.
 
    The external module does the same when 30 of its backends exit
-   in 30 seconds before they finish their first request. Its other
-   backends continue to answer requests: only a request that needs
-   a new backend gets a backend error.
+   in 30 seconds before they finish their first request. A backend
+   that the module stops because it does not answer in time does
+   not count. Its other backends continue to answer requests: only
+   a request that needs a new backend gets a backend error.
      __________________________________________________________
 
 5.2.5.1. Configuration directives
@@ -672,6 +689,18 @@ expire FTP = 0
      * childs ( min | max ) = Number
        Set the minimum or maximum number of child processes
        (defaults: 4, 20).
+     * timeout = Seconds
+       Set the time that a child process has to answer a request.
+       The default is 60 seconds. The minimum is 1 second. The
+       time starts when the module gives the request to the child
+       process. If no answer comes in this time, the module stops
+       the child process (SIGKILL, which the back-end cannot
+       ignore) and starts a new one. The new child process does
+       not get the request again. The application gets the result
+       MAVIS_TIMEOUT for the request, as from the remote module
+       when no answer comes. If the back-end waits for the user
+       (for example, for the approval of a push notification), set
+       a time that is longer than this wait.
      * setenv Variable = Value
        Set environment variables.
        If you set a variable more than once, the last value
@@ -717,6 +746,18 @@ ename"
 
    The following configuration directives are available:
 
+     * timeout = Seconds
+       Set the time that the back-end has to answer a request. The
+       default is 60 seconds. The minimum is 1 second. The time
+       starts when the module gets the request. If no answer comes
+       in this time, the application gets the result MAVIS_TIMEOUT
+       for the request, as from the remote module when no answer
+       comes. The back-end continues to run, and the module
+       ignores an answer that comes after this time. If the
+       back-end did not get a byte of the request in this time,
+       the request does not go to the back-end. If the back-end
+       waits for the user (for example, for the approval of a push
+       notification), set a time that is longer than this wait.
      * setenv Variable = Value
        Set environment variables.
        If you set a variable more than once, the last value
@@ -1073,6 +1114,20 @@ session  required       pam_opendirectory.so
        After the interval, the module does not use the count, and
        the next failed authentication starts a new count. A
        successful authentication removes the count.
+       If an error prevents the module from reading the
+       failed-login count of a request, the request fails.
+       Examples are a process without a free file descriptor, a
+       count file without read permission, a read error, and a
+       count file that does not start with the count (for example
+       an empty file). The reply contains "try again later". The
+       module writes a message to syslog. It does not send the
+       request to the back-end, and it does not count the refusal
+       as a failed authentication. If the count file is missing,
+       or if it fails the checks of the directory section below,
+       the module sends the request to the back-end. If the
+       back-end answers with a failed authentication and the
+       module then cannot read the count, the module writes a
+       message to syslog and does not change the count file.
      * hash = MAVIS_Attributes
        Specifies the MAVIS attributes used for calculating the
        backlist file names. Default: hash = USER,IPADDR,REALM
@@ -1583,6 +1638,11 @@ id = ftpd {
      * if (condition)action [ else action ]
        Evaluates condition and executes one of the actions, if
        any.
+
+   Blocks in braces and the actions after if (...) and after else
+   can nest at most 4096 levels. Each of them is one level, thus
+   if (...) { ... } is two levels. A script with more levels is a
+   parse error.
 
    Syntax for condition:
 

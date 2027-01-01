@@ -36,15 +36,18 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import unittest
 import unittest.mock
 import urllib.parse
 from typing import ClassVar
 
-from tactest import (LINUX, DaemonTestCase, Stub, concurrently, config, cpu_bound_connection, ipv6_available, portspace,
-                     prefix, program, tls)
-from tactest.daemon import CPU_BUDGET, candidate_ports, cpu_seconds, features, free_port, sanitizer_env, sanitizers
+from tactest import (LINUX, PARSE_ERROR_FIRST_LINE, DaemonTestCase, Stub, concurrently, config, cpu_bound,
+                     cpu_bound_connection, detect, ipv6_available, portspace, prefix, program, tls)
+from tactest.daemon import (CPU_BUDGET, REPLY_TIMEOUT, candidate_ports, cpu_seconds, features, free_port, line_end,
+                            sanitizer_env, sanitizers, socket_inodes)
+from test_core_files import check_backends, known_limits
 from test_tac_plus import MAVIS_BACKEND, TAC_PLUS
 
 SLAPD = shutil.which("slapd") or "/usr/sbin/slapd"
@@ -510,16 +513,25 @@ def modules():
     return ""
 
 
-def backend_pid(d, program):
-    """The process ID of the back-end process of daemon d that runs program (executable or script)."""
+def backend_pids(d, program):
+    """The process IDs of the back-end processes of daemon d that run program (executable or script)."""
+    pids = []
     for pid in d.descendants():
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
                 if program.encode() in f.read().split(b"\0"):
-                    return pid
+                    pids.append(pid)
         except OSError:
             continue
-    raise AssertionError(f"no process of {program}")
+    return pids
+
+
+def backend_pid(d, program):
+    """The process ID of the back-end process of daemon d that runs program (executable or script)."""
+    pids = backend_pids(d, program)
+    if not pids:
+        raise AssertionError(f"no process of {program}")
+    return pids[0]
 
 
 def backend_fds(d, program):
@@ -534,6 +546,18 @@ def perl_ldap():
                               stderr=subprocess.DEVNULL, check=False).returncode == 0
     except OSError:
         return False
+
+
+def perl_resolves(address):
+    """True if IO::Socket::IP of the Perl back-ends resolves address: it asks getaddrinfo() with AI_ADDRCONFIG.
+
+    glibc then skips IPv6 if the host has an IPv4 address other than 127.0.0.1 and no IPv6 address other than ::1.
+    """
+    try:
+        socket.getaddrinfo(address, None, type=socket.SOCK_STREAM, flags=socket.AI_ADDRCONFIG)
+    except socket.gaierror:
+        return False
+    return True
 
 
 def python_ldap3():
@@ -613,6 +637,83 @@ def stop_listener(sock, thread):
     if thread.is_alive():
         raise AssertionError("the accept() thread did not end after shutdown()")
     sock.close()
+
+
+def shut(*socks):
+    """shutdown(SHUT_RDWR) of each socket: a recv() or send() on it in another thread returns at once."""
+    for sock in socks:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass    # not connected (a reset)
+
+
+class Relay:
+    """The two threads of one connection of a proxy: to_server() and to_client(), each a function without arguments.
+
+    The threads shut a socket down, they do not close it: the other thread can still use it, and a new socket can get
+    the same descriptor number after a close. The thread that ends last closes both sockets.
+    """
+
+    def __init__(self, client, server, to_server, to_client):
+        self.socks = (client, server)
+        self.running = 2
+        self.lock = threading.Lock()
+        self.threads = [threading.Thread(target=self.run, args=(f,), name="relay", daemon=True)
+                        for f in (to_server, to_client)]
+        for t in self.threads:
+            t.start()
+
+    def run(self, copy):
+        try:
+            copy()
+        except BaseException as e:
+            self.shut()     # the other thread can wait in recv() for ever
+            if not isinstance(e, OSError):  # a reset, or a send after a shutdown
+                raise
+        finally:
+            with self.lock:     # shut() of another thread must not get a closed descriptor
+                self.running -= 1
+                if not self.running:
+                    for sock in self.socks:
+                        sock.close()
+
+    def shut(self):
+        """Shut both sockets down, if the threads did not close them yet; for each thread but the two of the relay."""
+        with self.lock:
+            if self.running:
+                shut(*self.socks)
+
+    def stop(self):
+        """End the connection: shut both sockets down, and wait for both threads."""
+        self.shut()
+        for t in self.threads:
+            t.join(10)
+            if t.is_alive():
+                raise AssertionError("a relay thread did not end after shutdown()")
+
+
+def fail_on_thread_exceptions(case):
+    """An exception in a thread (a relay, a proxy, a peer) fails test case. Call it in setUp(): the check is the last
+    cleanup, after the daemons and servers of the test stopped. It waits for the relay and peer connection threads that
+    the test started: such a thread often fails at the end of its connection."""
+    errors, before = [], set(threading.enumerate())
+    hook = threading.excepthook
+    threading.excepthook = lambda args: errors.append(f"thread {args.thread.name if args.thread else '?'}: "
+                                                      + "".join(traceback.format_exception(args.exc_value)))
+
+    def check():
+        try:
+            for t in set(threading.enumerate()) - before:
+                if t.name in ("relay", "peer"):
+                    t.join(10)
+                    if t.is_alive():
+                        errors.append(f"a {t.name} thread did not end after the test")
+        finally:
+            threading.excepthook = hook
+        if errors:
+            case.fail("exceptions in the threads of the test:\n" + "\n".join(errors))
+    case.addCleanup(check)
 
 
 class Timeval(ctypes.Structure):
@@ -744,14 +845,17 @@ class Slapd:
     """slapd on 127.0.0.1, configuration and database in directory/"slapd data" (the blank tests the quoting)."""
 
     def __init__(self, directory, entries="", tls="", starttls=False, root_dse="by * read", access=ACCESS, *, acl="",
-                 sizelimit="unlimited", addr="127.0.0.1", database="", modules_more="", ldapi=False, port=None):
+                 sizelimit="unlimited", addr="127.0.0.1", database="", modules_more="", ldapi=False, port=None,
+                 program=SLAPD):
         """entries: more LDIF entries; tls: TLS lines for slapd.conf, with them slapd listens on ldaps:// only, or on
         ldap:// for StartTLS; root_dse: the "by" clauses of the root DSE.
 
         access: the global access lines of slapd.conf; acl, sizelimit: see slapd.conf. addr: the server address.
         database: more lines for the database section, for example limits; modules_more: more module lines.
         ldapi: also listen on a Unix socket. port: the port of url (default: from free_port()), also before start().
+        program: the slapd executable.
         """
+        self.program = program
         self.scheme = "ldaps" if tls and not starttls else "ldap"
         self.addr = addr
         self.port = port or free_port(addr)     # before the directories: a failed pick leaves none
@@ -781,7 +885,7 @@ class Slapd:
         ldif = os.path.join(directory, "data.ldif")
         with open(ldif, "w") as f:
             f.write(LDIF + entries)
-        p = subprocess.run([SLAPD, "-T", "add", "-f", self.conf, "-l", ldif], stdout=subprocess.PIPE,
+        p = subprocess.run([program, "-T", "add", "-f", self.conf, "-l", ldif], stdout=subprocess.PIPE,
                            stderr=subprocess.STDOUT, check=False)
         if p.returncode:
             raise AssertionError("slapadd failed:\n" + p.stdout.decode("utf-8", "replace"))
@@ -801,7 +905,7 @@ class Slapd:
         with open(self.log, "ab") as log:
             # -d keeps slapd in the foreground; 256 logs the connections and operations
             urls = self.url + "/" + (" " + self.ldapi_url if self.ldapi_dir else "")
-            self.proc = subprocess.Popen([SLAPD, "-d", "256", "-h", urls, "-f", self.conf],
+            self.proc = subprocess.Popen([self.program, "-d", "256", "-h", urls, "-f", self.conf],
                                          stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         if self.started(offset):
             return
@@ -922,11 +1026,11 @@ class StartTlsPeer:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+            threading.Thread(target=self.serve, args=(conn,), name="peer", daemon=True).start()
 
     def serve(self, conn):
         data, failed = b"", False
-        with conn:
+        with conn, contextlib.suppress(OSError):    # the client closed or reset: end quietly, as Relay.run()
             while True:
                 size = 5 + int.from_bytes(data[3:5], "big") if len(data) >= 5 else None
                 if data[:1] in (b"\x15", b"\x16") and size and len(data) >= size:
@@ -941,10 +1045,7 @@ class StartTlsPeer:
                     data = b""
                 element = ber_split(data) if data[:1] == b"\x30" else None
                 if element is None:
-                    try:
-                        chunk = conn.recv(65536)
-                    except OSError:
-                        return
+                    chunk = conn.recv(65536)
                     if not chunk:
                         return
                     data += chunk
@@ -1000,7 +1101,7 @@ class DropPeer:
                 conn, _ = self.sock.accept()
             except OSError:
                 return
-            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+            threading.Thread(target=self.serve, args=(conn,), name="peer", daemon=True).start()
 
     def serve(self, conn):
         data, over_tls = b"", False
@@ -1090,18 +1191,15 @@ class AdPeer:
             if self.down:
                 conn.close()
             else:
-                threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+                threading.Thread(target=self.serve, args=(conn,), name="peer", daemon=True).start()
 
     def serve(self, conn):
         data = b""
-        with conn:
+        with conn, contextlib.suppress(OSError):    # the client closed or reset: end quietly, as Relay.run()
             while True:
                 element = ber_split(data)
                 if element is None:
-                    try:
-                        chunk = conn.recv(65536)
-                    except OSError:
-                        return
+                    chunk = conn.recv(65536)
                     if not chunk:
                         return
                     data += chunk
@@ -1178,8 +1276,14 @@ def ldap_message(sock):
     head = recv_exact(sock, 2)
     if len(head) < 2:
         return None
-    length = recv_exact(sock, head[1] & 0x7f) if head[1] & 0x80 else b""
-    body = recv_exact(sock, int.from_bytes(length, "big") if length else head[1])
+    long_form = head[1] & 0x80
+    length = recv_exact(sock, head[1] & 0x7f) if long_form else b""
+    if long_form and len(length) < head[1] & 0x7f:
+        return None     # the stream ended in the message
+    size = int.from_bytes(length, "big") if long_form else head[1]
+    body = recv_exact(sock, size)
+    if len(body) < size or size < 3 or size < 3 + body[1]:
+        return None     # the stream ended in the message, or the message has no message ID and protocol op
     id_len = body[1]
     return head + length + body, int.from_bytes(body[2:2 + id_len], "big"), body[2 + id_len]
 
@@ -1216,8 +1320,8 @@ class HoldingProxy:
                 return
             server = socket.create_connection(self.upstream)
             state = {"ids": set(), "lock": threading.Lock()}
-            threading.Thread(target=self.to_server, args=(client, server, state), daemon=True).start()
-            threading.Thread(target=self.to_client, args=(server, client, state), daemon=True).start()
+            Relay(client, server, lambda c=client, s=server, st=state: self.to_server(c, s, st),
+                  lambda c=client, s=server, st=state: self.to_client(s, c, st))
 
     def to_server(self, client, server, state):
         while (m := ldap_message(client)) is not None:
@@ -1228,7 +1332,7 @@ class HoldingProxy:
                 elif op == 0x50 and abandoned_id(data) in state["ids"]:     # AbandonRequest
                     self.abandoned.set()
             server.sendall(data)
-        server.close()
+        shut(server)
 
     def to_client(self, server, client, state):
         while (m := ldap_message(server)) is not None:
@@ -1236,7 +1340,7 @@ class HoldingProxy:
             with state["lock"]:
                 if msgid not in state["ids"]:
                     client.sendall(data)
-        client.close()
+        shut(client)
 
 
 class BindProxy:
@@ -1265,17 +1369,20 @@ class BindProxy:
             except OSError:
                 return
             server = socket.create_connection(self.upstream)
-            threading.Thread(target=self.to_server, args=(client, server), daemon=True).start()
-            threading.Thread(target=StartTlsProxy.copy, args=(server, client), daemon=True).start()
+            Relay(client, server, lambda c=client, s=server: self.to_server(c, s),
+                  lambda c=client, s=server: StartTlsProxy.copy(s, c))
 
     def to_server(self, client, server):
         while (m := ldap_message(client)) is not None:
             data, _, op = m
             if op == 0x60 and self.dn in data and self.before:     # BindRequest
-                self.before()
+                try:
+                    self.before()
+                except OSError as e:    # Relay.run() ends the thread quietly for an OSError of a socket
+                    raise AssertionError("before() failed") from e
                 self.before = None
             server.sendall(data)
-        server.close()
+        shut(server)
 
 
 class StartTlsProxy:
@@ -1311,17 +1418,15 @@ class StartTlsProxy:
             server = socket.create_connection(self.upstream)
             state = {"ops": [], "starttls": None, "lock": threading.Lock()}
             self.ops.append(state["ops"])
-            threading.Thread(target=self.to_server, args=(client, server, state), daemon=True).start()
-            threading.Thread(target=self.to_client, args=(server, client, state), daemon=True).start()
+            Relay(client, server, lambda c=client, s=server, st=state: self.to_server(c, s, st),
+                  lambda c=client, s=server, st=state: self.to_client(s, c, st))
 
     @staticmethod
     def copy(source, destination):
-        try:
-            while chunk := source.recv(65536):
-                destination.sendall(chunk)
-            destination.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
+        """Copy until the end of the stream; an OSError goes to Relay.run(), which shuts both sockets down."""
+        while chunk := source.recv(65536):
+            destination.sendall(chunk)
+        destination.shutdown(socket.SHUT_WR)
 
     def to_server(self, client, server, state):
         while (m := ldap_message(client)) is not None:
@@ -1364,7 +1469,7 @@ class DropProxy:
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.url = "ldap://127.0.0.1:%d" % self.sock.getsockname()[1]
         self.port = None
-        self.conns = []
+        self.relays = []
         self.clients = []
         self.dropped = False
         self.lock = threading.Lock()
@@ -1378,17 +1483,8 @@ class DropProxy:
                 return
             server = socket.create_connection(("127.0.0.1", self.port))
             with self.lock:
-                self.conns.append((client, server))
-            threading.Thread(target=self.pump, args=(client, server, True), daemon=True).start()
-            threading.Thread(target=self.pump, args=(server, client, False), daemon=True).start()
-
-    @staticmethod
-    def close(*socks):
-        for s in socks:
-            try:
-                s.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+                self.relays.append(Relay(client, server, lambda c=client, s=server: self.pump(c, s, True),
+                                         lambda c=client, s=server: self.pump(s, c, False)))
 
     def pump(self, src, dst, client):
         while True:
@@ -1396,14 +1492,15 @@ class DropProxy:
                 data = src.recv(65536)
             except OSError:
                 data = b""
-            with self.lock:
-                if data and client and (src, dst) not in self.clients:
-                    self.clients.append((src, dst))
-                if data and client and self.clients[0] == (src, dst) and len(self.clients) > 1 and not self.dropped:
+            with self.lock:     # accept() adds the relay of src under the lock
+                relay = next(r for r in self.relays if src in r.socks)
+                if data and client and relay not in self.clients:
+                    self.clients.append(relay)
+                if data and client and self.clients[0] is relay and len(self.clients) > 1 and not self.dropped:
                     self.dropped = True
-                    self.close(*self.clients[1])
+                    self.clients[1].shut()
             if not data:
-                self.close(src, dst)
+                shut(src, dst)
                 return
             try:
                 dst.sendall(data)
@@ -1412,10 +1509,10 @@ class DropProxy:
 
     def stop(self):
         stop_listener(self.sock, self.thread)
-        self.close(*(s for pair in self.conns for s in pair))
-        for pair in self.conns:
-            for s in pair:
-                s.close()
+        with self.lock:
+            relays = list(self.relays)
+        for relay in relays:
+            relay.stop()
 
 
 class SecondBoundaryProxy:
@@ -1432,7 +1529,7 @@ class SecondBoundaryProxy:
         self.upstream = ("127.0.0.1", port)
         self.limit = limit
         self.forced = 0
-        self.conns = []
+        self.relays = []
         self.lock = threading.Lock()
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
@@ -1445,11 +1542,11 @@ class SecondBoundaryProxy:
             except OSError:
                 return
             server = socket.create_connection(self.upstream)
-            with self.lock:
-                self.conns.append((client, server))
             state = {"hello": None, "answered": False, "flight": False, "held": False}
-            threading.Thread(target=self.to_server, args=(client, server, state), daemon=True).start()
-            threading.Thread(target=self.to_client, args=(server, client, state), daemon=True).start()
+            with self.lock:
+                self.relays.append(Relay(client, server,
+                                         lambda c=client, s=server, st=state: self.to_server(c, s, st),
+                                         lambda c=client, s=server, st=state: self.to_client(s, c, st)))
 
     @staticmethod
     def to_server(client, server, state):
@@ -1462,7 +1559,7 @@ class SecondBoundaryProxy:
                 server.sendall(data)
         except OSError:
             pass
-        DropProxy.close(client, server)
+        shut(client, server)
 
     def to_client(self, server, client, state):
         try:
@@ -1475,7 +1572,7 @@ class SecondBoundaryProxy:
                 client.sendall(data)
         except OSError:
             pass
-        DropProxy.close(client, server)
+        shut(client, server)
 
     def hold(self, hello):
         """Wait until after the next full second, if it is not too far; True if the proxy held the answer."""
@@ -1489,23 +1586,29 @@ class SecondBoundaryProxy:
 
     def drop(self):
         with self.lock:
-            conns, self.conns = self.conns, []
-        for pair in conns:
-            DropProxy.close(*pair)
-            for s in pair:
-                s.close()
+            relays, self.relays = self.relays, []
+        for relay in relays:
+            relay.stop()
 
     def stop(self):
         stop_listener(self.sock, self.thread)
         self.drop()
 
 
-MODULE = string.Template("""
+class ModuleTemplate(string.Template):
+    """A string.Template whose substitute() also fills $sanitizer with backend_sanitizer()."""
+
+    def substitute(self, **kws):
+        return super().substitute(kws, sanitizer=backend_sanitizer())
+
+
+# the last setenv line of a name wins: the lines of the test (extra) come after the sanitizer lines
+MODULE = ModuleTemplate("""
 	mavis module = $module {
 		setenv LDAP_HOSTS = "$url"
 		setenv LDAP_BASE = "$base"
 		setenv LDAP_FILTER = "(&(objectClass=inetOrgPerson)(uid=$uid))"
-$extra		exec = $exec
+$sanitizer$extra		exec = $exec
 	}
 """)
 
@@ -1607,6 +1710,14 @@ def setenv(env):
     return "".join(f"\t\tsetenv {name} = {slapd_arg(value)}\n" for name, value in env.items() if value is not None)
 
 
+def backend_sanitizer():
+    """The setenv lines with the sanitizer options of a back-end, as setenv lines replace its environment. The reports
+    go to $tmp, the scratch directory of the daemon (config.render() fills it in), where the crash detectors read them."""
+    mark = "\0tmp\0"
+    lines = setenv({k: v for k, v in sanitizer_env(mark).items() if k in ("ASAN_OPTIONS", "UBSAN_OPTIONS")})
+    return lines.replace("$", "$$").replace(mark, "$tmp")     # an inherited option can have a "$"
+
+
 def assert_user_name_is_a_filter_value(case, d):
     """Names with filter syntax fail with the password of alice, no fallback follows, and alice still logs in."""
     for user in ("al\\69ce", "alic*", "*", "alice\\", "alice)"):
@@ -1633,6 +1744,10 @@ class LdapHarness:
     # with a file name, the back-end writes its stderr there (see perl_exec())
     stderr_log = None
 
+    def setUp(self):
+        super().setUp()
+        fail_on_thread_exceptions(self)
+
     @contextlib.contextmanager
     def slapd_cpu(self, slapd, budget=SLAPD_CPU):
         """slapd uses less than budget s of CPU time in the block (Linux): cpu_bound_connection() counts only the daemon."""
@@ -1645,7 +1760,7 @@ class LdapHarness:
     @contextlib.contextmanager
     def slapd_searches(self, slapd, searches, entries):
         """slapd starts at most searches searches and sends at most entries entries in the block, from its log."""
-        offset = os.path.getsize(slapd.log)
+        offset = line_end(slapd.log)
         yield
         deadline = time.monotonic() + 30    # slapd writes the RESULT line after it sends the result
         while True:
@@ -1662,15 +1777,20 @@ class LdapHarness:
         sent = sum(results[op] for op in started)
         self.assertLessEqual(sent, entries, "slapd sent %d entries" % sent)
 
-    def wrong_password(self, slapd, d, user):
+    def wrong_password(self, slapd, d, user, batch=False):
         """The reply to a PAP login of user with a wrong password; slapd_cpu(), cpu_bound_connection().
 
         slapd must refuse the bind of user (result 49), and the back-end must get that result (REFUSED_BIND_MESSAGE):
-        a FAIL for another reason, such as an LDAP timeout or a closed connection, does not count.
+        a FAIL for another reason, such as an LDAP timeout or a closed connection, does not count. batch: one login of
+        logins at the same time, which the caller bounds as a whole (off Linux, the wait for the reply is the bound).
         """
-        offset = os.path.getsize(slapd.log)
-        with self.slapd_cpu(slapd, FAIL_CPU), cpu_bound_connection(d, budget=FAIL_CPU) as c:
-            r = c.pap(user, "wrong")
+        offset = line_end(slapd.log)
+        if batch:
+            with d.connect(timeout=REPLY_TIMEOUT if LINUX else FAIL_CPU) as c:
+                r = c.pap(user, "wrong")
+        else:
+            with self.slapd_cpu(slapd, FAIL_CPU), cpu_bound_connection(d, budget=FAIL_CPU) as c:
+                r = c.pap(user, "wrong")
         self.assert_refused_bind(slapd, offset, user)
         self.assertEqual((r.status_name, r.server_msg), ("FAIL", self.REFUSED_BIND_MESSAGE), "%s: %s" % (user, r))
         return r
@@ -1749,8 +1869,11 @@ class LdapHarness:
                  ("verify none", slapd, "verify => 'none'", True, None),
                  ("-verify none", slapd, "-verify => 'none'", True, None),
                  ("verify none, other name", other_name, "verify => 'none'", True, None)]
-        if ipv6_available():  # the URL has the address in brackets, the certificate names ::1
+        if ipv6_available() and perl_resolves("::1"):  # the URL has the address in brackets, the certificate names ::1
             cases.append(("IPv6", self.slapd(tls=self.ldaps(ca), starttls=starttls, addr="::1"), cafile, True, None))
+        elif ipv6_available():
+            with self.subTest(starttls=starttls, case="IPv6"):
+                self.skipTest("getaddrinfo() with AI_ADDRCONFIG does not resolve ::1: no IPv6 address other than ::1")
         return cases
 
     def slapd(self, ldif="", tls="", starttls=False, root_dse="by * read", access=ACCESS, *, acl="",
@@ -1998,8 +2121,8 @@ class LdapTests(LdapHarness):
                     self.assertEqual((r.status_name, r.server_msg), ("PASS", "comma\n"), r)
                 else:
                     self.assertEqual(r.status_name, "FAIL", r)
-                    # the profile parse error: its message starts with a LF, thus the log shows []
-                    d.wait_log("authentication", "\tkit\ttty0\t127.0.0.1\tshell login failed []\n")
+                    # the profile parse error: the log shows the first line of its message
+                    d.wait_log("authentication", "\tkit\ttty0\t127.0.0.1\tshell login failed [%s]\n" % PARSE_ERROR_FIRST_LINE)
 
     def test_memberof_deny_rule_with_an_escaped_comma(self):
         """A memberof deny rule matches a group DN with an escaped comma; tess is also in staff.
@@ -2017,8 +2140,8 @@ class LdapTests(LdapHarness):
                     # the rule denies it, not a profile parse error
                     d.wait_log("authentication", "\ttess\ttty0\t127.0.0.1\tshell login denied by ACL")
                 else:
-                    # the profile parse error (its message starts with a LF), not the rule
-                    d.wait_log("authentication", "\ttess\ttty0\t127.0.0.1\tshell login failed []\n")
+                    # the profile parse error, not the rule
+                    d.wait_log("authentication", "\ttess\ttty0\t127.0.0.1\tshell login failed [%s]\n" % PARSE_ERROR_FIRST_LINE)
 
     def test_scope(self):
         """LDAP_SCOPE takes the documented values; the users are two levels below LDAP_BASE."""
@@ -2326,7 +2449,9 @@ member: cn=xylophone,ou=groups,$base
 
         Another value gives no expiry and a line on stderr; the back-end continues. Most logins go in batches of up to
         16 at the same time (the malformed values with the right password one after the other). Under load a reply
-        takes much longer than its CPU time: cpu_bound_connection().
+        takes much longer than its CPU time: cpu_bound_connection(). For a batch, cpu_bound() bounds the whole batch
+        with the sum of the budgets of its logins: the CPU time while one login of a batch waits for its reply is also
+        the CPU time of the other logins.
         """
         now = int(time.time())
         # an hour, at :00 or :30 UTC, that started 15 to 45 minutes ago: HH.999 is in 15 to 45 minutes, HH is past
@@ -2390,14 +2515,16 @@ member: cn=xylophone,ou=groups,$base
         self.assertEqual((expired.status_name, expired.server_msg), ("FAIL", "Password has expired.\n"), expired)
         def login(user):
             uid, ascii_login, fail = user
-            # slapd_cpu() also counts slapd for the logins that run at the same time: a stricter bound
-            with self.slapd_cpu(slapd, FAIL_CPU if fail else SLAPD_CPU), \
-                    cpu_bound_connection(d, budget=FAIL_CPU if fail else CPU_BUDGET) as c:
+            # off Linux, the wait for the reply is the bound
+            with d.connect(timeout=REPLY_TIMEOUT if LINUX else budget(fail)) as c:
                 # the expiry message comes only with an ASCII login
                 return c.ascii_login(uid, uid + "pw") if ascii_login else c.pap(uid, uid + "pw")
 
+        def budget(fail):
+            return FAIL_CPU if fail else CPU_BUDGET
+
         users = [(uid, t >= now, t < now) for uid, _, t in valid] + [(uid, False, x) for uid, _, _, x in shadow]
-        with self.slapd_cpu(slapd):
+        with self.slapd_cpu(slapd), cpu_bound(d, sum(budget(fail) for _, _, fail in users)):
             replies = concurrently(login, users)
         for (uid, value, t), r in zip(valid, replies):
             with self.subTest(uid=uid, value=value):
@@ -2452,8 +2579,9 @@ member: cn=xylophone,ou=groups,$base
                     for value, dn in zip(malformed, dns)]
         self.assertEqual(sorted(line for line in lines if line.startswith("krbPasswordExpiration ")), sorted(expected))
         start = time.monotonic()
-        with self.slapd_cpu(slapd):
-            replies = concurrently(lambda i: self.wrong_password(slapd, d, f"bad{i}"), range(len(malformed)))
+        with self.slapd_cpu(slapd), cpu_bound(d, len(malformed) * FAIL_CPU):
+            replies = concurrently(lambda i: self.wrong_password(slapd, d, f"bad{i}", batch=True),
+                                   range(len(malformed)))
         for value, r in zip(malformed, replies):
             with self.subTest(value=value, password="wrong"):
                 self.assertEqual(r.status_name, "FAIL")
@@ -2611,7 +2739,7 @@ memberUid: pat
             with self.subTest(case=case):
                 user = f"alice{i}"
                 peer.users[user.encode()] = uid_entry(dn, user, uids)
-                offset, first = d.log_size("gids"), len(peer.filters)
+                offset, first = d.log_end("gids"), len(peer.filters)
                 with d.connect() as c:
                     self.assertEqual(c.ascii_login(user, "alicepw").status_name, "PASS")
                 self.assertIn(f"{user} gids=\n", d.wait_log("gids", f"{user} gids=", offset=offset))
@@ -2790,16 +2918,14 @@ memberUid: pat
         pat = f"cn=pat,ou=people,{BASE}".lower()
         for case, password, data in (("login", "patpw", ()), ("password change", "", ["patpw", "newpw", "newpw"])):
             with self.subTest(case=case):
-                with open(slapd.log, errors="replace") as f:
-                    start = len(f.read())
+                start = line_end(slapd.log)
                 with d.connect() as c:
                     self.assertEqual(c.ascii_login("pat", password, data=data).statuses[-1], "PASS")
                 binds = [dn.lower() for dn, _ in slapd.binds()]
                 last = len(binds) - 1 - binds[::-1].index(pat)
                 self.assertNotIn(READER.lower(), binds[last:], binds)
                 # also no search on a connection that is bound already (as pat, or as LDAP_USER for the change)
-                with open(slapd.log, errors="replace") as f:
-                    log = f.read()[start:]
+                log = slapd.log_after(start)
                 self.assertIsNone(re.search(r'filter="[^"]*posixgroup', log.lower()), log)
 
     def test_posix_primary_group_of_a_truncated_search(self):
@@ -3245,6 +3371,22 @@ class LdapMt(LdapPasswordStateTests, SameServerPasswordChangeTests, LdapComplete
             env.setdefault("LDAP_SKIP_STARTTLS", "1")
         return super().start(ldif, policy, tls, starttls, **env)
 
+    @unittest.skipUnless(LINUX, "prctl(PR_SET_DUMPABLE) and /proc are Linux only")
+    def test_backend_core_files(self):
+        """Without "coredump directory", ldapmavis-mt has a core file size limit of 0 and is not dumpable."""
+        slapd = self.slapd()
+        # the setenv lines replace the environment: the back-end gets the sanitizer settings here, with its own reports
+        reports = os.path.dirname(self.scratch_file("reports", ""))
+        self.addCleanup(lambda: self.assertFalse({p: n for p, n in detect.sanitizer_reports(reports).items() if n}))
+        with known_limits(kw := {}):
+            san = {k: v for k, v in sanitizer_env(reports).items() if k in ("ASAN_OPTIONS", "UBSAN_OPTIONS")}
+            extra = setenv({"LDAP_USER": READER, "LDAP_PASSWD": "readerpw", "LDAP_SKIP_STARTTLS": "1", **san})
+            # the worker is not dumpable: its /proc/<pid>/fd is not readable
+            d = self.start_daemon(POLICY.substitute(module=self.module(slapd.url, extra), staff=STAFF, base=BASE,
+                                                    last=WIDE - 1), sockets=False, coredump=False, **kw)
+        self.assertEqual(self.login(d), "PASS")
+        check_backends(self, d, "ldapmavis-mt", False)
+
     @unittest.skipUnless(TAC_PLUS, "no tac_plus in the installation under test")
     @program("tac_plus")
     def test_legacy_password_change_with_an_expired_ldap_password(self):
@@ -3464,6 +3606,32 @@ class LdapMt(LdapPasswordStateTests, SameServerPasswordChangeTests, LdapComplete
         for _ in range(10):
             self.assertEqual(self.login(d), "FAIL")
         self.assertEqual(backend_fds(d, "ldapmavis-mt"), before)
+
+    @unittest.skipUnless(LINUX, "the environment of the back-end is read through /proc")
+    def test_backend_gets_the_sanitizer_options(self):
+        """The setenv lines of start() replace the environment of ldapmavis-mt: it still gets the sanitizer options,
+        and writes its reports into the scratch directory of the daemon, where the crash detectors read them."""
+        _, d = self.start()
+        self.assertEqual(self.login(d), "PASS")
+        with open(f"/proc/{backend_pid(d, 'ldapmavis-mt')}/environ", "rb") as f:
+            env = dict(v.split(b"=", 1) for v in f.read().split(b"\0") if v)
+        expected = sanitizer_env(d.tmp)
+        for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+            self.assertEqual(env.get(name.encode(), b"").decode(), expected[name])
+
+    @unittest.skipUnless(LINUX, "the environment of the back-end is read through /proc")
+    def test_backend_sanitizer_options_with_a_dollar_and_of_the_test(self):
+        """An inherited sanitizer option with a "$" reaches ldapmavis-mt as it is, and a setenv line of the test wins."""
+        inherited = ":".join(filter(None, (os.environ.get("ASAN_OPTIONS"), "strip_path_prefix=/a$b/")))
+        with unittest.mock.patch.dict(os.environ, ASAN_OPTIONS=inherited):
+            _, d = self.start(UBSAN_OPTIONS="print_stacktrace=1")
+            expected = sanitizer_env(d.tmp)["ASAN_OPTIONS"]
+        self.assertEqual(self.login(d), "PASS")
+        with open(f"/proc/{backend_pid(d, 'ldapmavis-mt')}/environ", "rb") as f:
+            env = dict(v.decode().split("=", 1) for v in f.read().split(b"\0") if v)
+        self.assertIn("strip_path_prefix=/a$b/", env["ASAN_OPTIONS"])
+        self.assertEqual(env["ASAN_OPTIONS"], expected)
+        self.assertEqual(env["UBSAN_OPTIONS"], "print_stacktrace=1")
 
     def test_group_search_timeout(self):
         """A group search that times out (LDAP_TIMEOUT) is a backend error, not an answer without that group.
@@ -3940,7 +4108,7 @@ echo $? >status.$$ && mv status.$$ exited.$$
                 module = (f'\tmavis module = external-mt {{\n\t\tsetenv LDAP_HOSTS = "{peer.url}"\n'
                           f'\t\tsetenv LDAP_BASE = "{BASE}"\n\t\tsetenv LDAP_USER = "{READER}"\n'
                           f'\t\tsetenv LDAP_PASSWD = "readerpw"\n\t\tsetenv LDAP_SKIP_STARTTLS = "1"\n'
-                          f'{env}\t\texec = "{LDAPMAVIS}" "ldapmavis-mt"\n\t}}\n')
+                          f'{backend_sanitizer()}{env}\t\texec = "{LDAPMAVIS}" "ldapmavis-mt"\n\t}}\n')
                 # no authentication fallback: the backend error is an ERROR, and the next login asks the backend again
                 d = self.start_daemon(module + "\tuser backend = mavis\n\tpap backend = mavis\n"
                                                "\truleset { rule everyone { script { permit } } }\n")
@@ -4101,12 +4269,11 @@ class SlapdStart(unittest.TestCase):
         with open(fake, "w") as f:
             f.write(f"#!{sys.executable}\nREAL = {SLAPD!r}\n" + LATE_LDAPI_SLAPD)
         os.chmod(fake, 0o755)
-        with unittest.mock.patch.object(sys.modules[__name__], "SLAPD", fake):
-            slapd = Slapd(directory, ldapi=True)
-            self.addCleanup(slapd.stop)
-            slapd.start()
-            with socket.socket(socket.AF_UNIX) as s:
-                self.assertEqual(s.connect_ex(os.path.join(slapd.ldapi_dir, "s")), 0)
+        slapd = Slapd(directory, ldapi=True, program=fake)
+        self.addCleanup(slapd.stop)
+        slapd.start()
+        with socket.socket(socket.AF_UNIX) as s:
+            self.assertEqual(s.connect_ex(os.path.join(slapd.ldapi_dir, "s")), 0)
 
 
     def test_start_on_a_given_port_fails_when_it_is_taken(self):
@@ -4127,21 +4294,17 @@ class SlapdStart(unittest.TestCase):
         """Another socket binds the port of free_port() before slapd: start() fails after one start, with the slapd log."""
         directory = tempfile.mkdtemp(prefix="slapd-start-")
         self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
-        ports = []
-
-        def free_port_taken(address, *args, real=free_port):
-            ports.append(real(address, *args))
-            holder = socket.socket()
-            self.addCleanup(holder.close)
-            holder.bind((address, ports[-1]))
-            return ports[-1]
-        with unittest.mock.patch.object(sys.modules[__name__], "free_port", free_port_taken):
-            slapd = Slapd(directory)
-            self.addCleanup(slapd.stop)
-            with self.assertRaisesRegex(AssertionError, r"slapd did not start(.|\n)*daemon: bind\(\d+\) failed errno=%d "
-                                        % errno.EADDRINUSE):
-                slapd.start()
-        self.assertEqual(ports, [slapd.port])
+        slapd = Slapd(directory)
+        self.addCleanup(slapd.stop)
+        port = slapd.port
+        holder = socket.socket()
+        self.addCleanup(holder.close)
+        holder.bind(("127.0.0.1", port))
+        bind_failed = r"daemon: bind\(\d+\) failed errno=%d " % errno.EADDRINUSE
+        with self.assertRaisesRegex(AssertionError, r"slapd did not start(.|\n)*" + bind_failed):
+            slapd.start()
+        self.assertEqual(slapd.port, port)
+        self.assertEqual(len(re.findall(bind_failed, slapd.log_after(0))), 1, "more than one start")
 
     def test_start_failure_has_the_log(self):
         """slapd that stops at its start: start() fails with the slapd log."""
@@ -4156,6 +4319,9 @@ class SlapdStart(unittest.TestCase):
 
 
 class ListenerStop(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def test_accept_thread_ends_before_the_listener_closes(self):
         """stop() of a peer or proxy closes its listening socket only after its accept() thread ended. Else that thread
         can accept on a new listener with the same descriptor number, and serve its connections as the old peer."""
@@ -4170,7 +4336,6 @@ class ListenerStop(unittest.TestCase):
                  ("BindProxy", lambda: BindProxy(port, READER, None), "close"),
                  ("StartTlsProxy", lambda: StartTlsProxy(port), "close"), ("DropProxy", DropProxy, "stop"),
                  ("SecondBoundaryProxy", lambda: SecondBoundaryProxy(port, 1), "stop"))
-        real_close = socket.socket.close
         for name, make, stop in cases:
             with self.subTest(name):
                 before = set(threading.enumerate())
@@ -4178,14 +4343,184 @@ class ListenerStop(unittest.TestCase):
                 (thread,) = [t for t in set(threading.enumerate()) - before if t.name.endswith("(accept)")]
                 alive_at_close = []
 
-                def close(sock, listener=listener, thread=thread, alive_at_close=alive_at_close):
-                    if sock is listener.sock:
+                class Recording(socket.socket):
+                    """The listener itself, with a close() that records if its accept() thread still runs."""
+                    __slots__ = ()
+
+                    def close(self, thread=thread, alive_at_close=alive_at_close):
                         alive_at_close.append(thread.is_alive())
-                    real_close(sock)
-                with unittest.mock.patch.object(socket.socket, "close", close):
-                    getattr(listener, stop)()
+                        super().close()
+                listener.sock.__class__ = Recording
+                getattr(listener, stop)()
                 self.assertEqual(alive_at_close[:1], [False])
                 self.assertEqual(listener.sock.fileno(), -1)
+
+
+
+class ProxyConnectionEnd(unittest.TestCase):
+    """A thread of a proxy closed a socket while the other thread of the connection still waited in recv() on it.
+
+    The kernel keeps such a socket open until that recv() returns: the peer got no end of the stream, and the next
+    recv() of the thread failed with EBADF.
+    """
+
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
+    def upstream(self, keep):
+        """A server on a free port of 127.0.0.1 that closes each connection at once, or with keep holds it in self.held;
+        its port."""
+        server = socket.create_server(("127.0.0.1", 0))
+        held = self.held = []
+
+        def accept():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                held.append(conn) if keep else conn.close()
+        thread = accept_thread(accept)
+        self.addCleanup(lambda: [conn.close() for conn in held])
+        self.addCleanup(stop_listener, server, thread)
+        return server.getsockname()[1]
+
+    @staticmethod
+    def threads(before):
+        """The threads that started after before, without the accept() threads."""
+        return [t for t in set(threading.enumerate()) - before if not t.name.endswith("(accept)")]
+
+    def test_end_from_the_server(self):
+        """The server closes: the client gets the end of the stream, and the threads end after the client closes."""
+        from test_ldapmavis_ou import DnProxy
+        port = self.upstream(keep=False)
+        for name, make in (("HoldingProxy", lambda: HoldingProxy(port, "x")),
+                           ("BindProxy", lambda: BindProxy(port, READER, None)),
+                           ("StartTlsProxy", lambda: StartTlsProxy(port)), ("DnProxy", lambda: DnProxy(port))):
+            with self.subTest(name):
+                before = set(threading.enumerate())
+                proxy = make()
+                self.addCleanup(proxy.close)
+                with socket.create_connection(proxy.sock.getsockname(), timeout=5) as c:
+                    self.assertEqual(c.recv(1), b"", "data from the proxy")
+                deadline = time.monotonic() + 10
+                while any(t.is_alive() for t in self.threads(before)):
+                    self.assertLess(time.monotonic(), deadline, "a thread of the connection did not end")
+                    time.sleep(0.01)
+
+    def test_reset_from_the_client(self):
+        """A reset of the client ends the connection to the server too: a recv() error in one thread of the relay shuts
+        the sockets of the other thread down."""
+        from test_ldapmavis_ou import DnProxy
+        port = self.upstream(keep=True)
+
+        def drop_proxy():
+            proxy = DropProxy()
+            proxy.port = port
+            return proxy
+        for name, make in (("HoldingProxy", lambda: HoldingProxy(port, "x")),
+                           ("BindProxy", lambda: BindProxy(port, READER, None)),
+                           ("StartTlsProxy", lambda: StartTlsProxy(port)), ("DnProxy", lambda: DnProxy(port)),
+                           ("DropProxy", drop_proxy), ("SecondBoundaryProxy", lambda: SecondBoundaryProxy(port, 1))):
+            with self.subTest(name):
+                before = set(threading.enumerate())
+                proxy = make()
+                self.addCleanup(proxy.stop if hasattr(proxy, "stop") else proxy.close)
+                held = len(self.held)
+                c = socket.create_connection(proxy.sock.getsockname(), timeout=5)
+                deadline = time.monotonic() + 10
+                while len(self.held) == held or len(self.threads(before)) < 2:
+                    self.assertLess(time.monotonic(), deadline, "the proxy did not connect to the server")
+                    time.sleep(0.01)
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                c.close()
+                server = self.held[held]
+                server.settimeout(10)
+                self.assertEqual(server.recv(1), b"", "data from the proxy")
+                while any(t.is_alive() for t in self.threads(before)):
+                    self.assertLess(time.monotonic(), deadline, "a thread of the connection did not end")
+                    time.sleep(0.01)
+
+    def test_reset_from_the_server(self):
+        """A reset of the server ends the connection to the client too."""
+        from test_ldapmavis_ou import DnProxy
+        port = self.upstream(keep=True)
+
+        def drop_proxy():
+            proxy = DropProxy()
+            proxy.port = port
+            return proxy
+        for name, make in (("HoldingProxy", lambda: HoldingProxy(port, "x")),
+                           ("BindProxy", lambda: BindProxy(port, READER, None)),
+                           ("StartTlsProxy", lambda: StartTlsProxy(port)), ("DnProxy", lambda: DnProxy(port)),
+                           ("DropProxy", drop_proxy), ("SecondBoundaryProxy", lambda: SecondBoundaryProxy(port, 1))):
+            with self.subTest(name):
+                before = set(threading.enumerate())
+                proxy = make()
+                self.addCleanup(proxy.stop if hasattr(proxy, "stop") else proxy.close)
+                held = len(self.held)
+                with socket.create_connection(proxy.sock.getsockname(), timeout=10) as c:
+                    deadline = time.monotonic() + 10
+                    # a reset before connect() of the proxy returns can make connect() fail
+                    while len(self.held) == held or len(self.threads(before)) < 2:
+                        self.assertLess(time.monotonic(), deadline, "the proxy did not connect to the server")
+                        time.sleep(0.01)
+                    self.held[held].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    self.held[held].close()
+                    self.assertEqual(c.recv(1), b"", "data from the proxy")
+                while any(t.is_alive() for t in self.threads(before)):
+                    self.assertLess(time.monotonic(), deadline, "a thread of the connection did not end")
+                    time.sleep(0.01)
+
+    def test_message_cut_by_the_end_of_the_stream(self):
+        """A client that ends its stream in an LDAP message: the proxy ends the stream to the server too."""
+        port = self.upstream(keep=True)
+        for name, make in (("HoldingProxy", lambda: HoldingProxy(port, "x")),
+                           ("BindProxy", lambda: BindProxy(port, READER, None)),
+                           ("StartTlsProxy", lambda: StartTlsProxy(port))):
+            with self.subTest(name):
+                before = set(threading.enumerate())
+                proxy = make()
+                self.addCleanup(proxy.close)
+                held = len(self.held)
+                with socket.create_connection(proxy.sock.getsockname(), timeout=10) as c:
+                    c.sendall(b"\x30\x0c\x02\x01")  # 4 of 14 bytes
+                    c.shutdown(socket.SHUT_WR)
+                    deadline = time.monotonic() + 10
+                    while len(self.held) == held:
+                        self.assertLess(time.monotonic(), deadline, "the proxy did not connect to the server")
+                        time.sleep(0.01)
+                    server = self.held[held]
+                    server.settimeout(10)
+                    self.assertEqual(server.recv(1), b"", "data from the proxy")
+                    server.close()
+                    self.assertEqual(c.recv(1), b"", "data from the proxy")
+                while any(t.is_alive() for t in self.threads(before)):
+                    self.assertLess(time.monotonic(), deadline, "a thread of the connection did not end")
+                    time.sleep(0.01)
+
+    def test_stop_ends_the_connections(self):
+        """stop() ends each connection: its threads end before stop() returns, and the client gets the end of the
+        stream."""
+        port = self.upstream(keep=True)
+
+        def drop_proxy():
+            proxy = DropProxy()
+            proxy.port = port
+            return proxy
+        for name, make in (("DropProxy", drop_proxy), ("SecondBoundaryProxy", lambda: SecondBoundaryProxy(port, 1))):
+            with self.subTest(name):
+                before = set(threading.enumerate())
+                proxy = make()
+                with socket.create_connection(proxy.sock.getsockname(), timeout=5) as c:
+                    deadline = time.monotonic() + 10
+                    while len(self.threads(before)) < 2:
+                        self.assertLess(time.monotonic(), deadline, "the proxy did not accept the connection")
+                        time.sleep(0.01)
+                    threads = self.threads(before)
+                    proxy.stop()
+                    self.assertEqual([t for t in threads if t.is_alive()], [])
+                    self.assertEqual(c.recv(1), b"", "data from the proxy")
 
 
 class ExternalAsk:
@@ -5832,14 +6167,27 @@ class LdapPython(ExternalAsk, LdapPasswordStateTests, SameServerPasswordChangeTe
     @unittest.skipUnless(LINUX, "the open files of the back-end are found through /proc")
     @unittest.skipUnless(tls.openssl_available(), "the certificates need the openssl command")
     def test_failed_starttls_closes_the_connection(self):
-        """Each login after a failed StartTLS tries a new connection; the back-end must close the old socket."""
-        ca = self.ca()
-        _, d = self.start(tls=self.ldaps(ca), starttls=True)
-        self.assertEqual(self.login(d), "FAIL")
-        before = backend_fds(d, LDAP_PYTHON)
-        for _ in range(10):
-            self.assertEqual(self.login(d), "FAIL")
-        self.assertEqual(backend_fds(d, LDAP_PYTHON), before)
+        """Each login after a failed StartTLS tries a new connection; the back-end has no socket at the FAIL reply.
+
+        The ssl module closes the socket after a failed handshake. After a refused StartTLS, the garbage collector of
+        Python also closes it, but later: a count of the open files after more logins does not see the difference.
+        Limit: tac_plus-ng sends a FAIL 1 s late, so a close in that second also passes.
+        """
+        for case in ("failed handshake", "no StartTLS on the server"):
+            with self.subTest(case):
+                log = self.capture_stderr(case.replace(" ", "-"))
+                if case == "failed handshake":
+                    _, d = self.start(tls=self.ldaps(self.ca()), starttls=True)
+                else:
+                    _, d = self.start(starttls_default=True)
+                for i in range(10):
+                    self.assertEqual(self.login(d), "FAIL")
+                    self.assertEqual(self.stderr(log).count("StartTLS: "), i + 1, "StartTLS errors of the back-end")
+                    pids = backend_pids(d, LDAP_PYTHON)
+                    self.assertTrue(pids, "no back-end process")
+                    # also a socket after shutdown(): a closed TCP connection leaves /proc/net/tcp
+                    self.assertEqual({pid: socket_inodes(pid) for pid in pids}, dict.fromkeys(pids, set()),
+                                     "sockets of the back-end")
 
     @unittest.skipUnless(LINUX, "the back-end process is found through /proc")
     @unittest.skipUnless(tls.openssl_available(), "the certificates need the openssl command")
@@ -6144,7 +6492,7 @@ class LdapPython(ExternalAsk, LdapPasswordStateTests, SameServerPasswordChangeTe
 
     def assert_gids(self, d, user, gids):
         """The login of user (password <user>pw) passes with gids."""
-        offset = d.log_size("gids")
+        offset = d.log_end("gids")
         with d.connect() as c:
             self.assertEqual(c.ascii_login(user, user + "pw").status_name, "PASS")
         self.assertIn(f"{user} gids={gids}\n", d.wait_log("gids", f"{user} gids=", offset=offset))

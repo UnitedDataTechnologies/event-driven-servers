@@ -63,6 +63,7 @@ from tactest import (LINUX, SUPPRESSIONS, Closed, DaemonTestCase, ProtocolError,
                      syslog_outside, tls, wchan)
 from tactest import daemon, mavis_stub
 from tactest.daemon import SYSCALL_MACHINE, Daemon, endpoint, features_from_output, fstat_bound, proc_stat, sockstat_listening
+from tactest.failing_alloc import FailingAlloc
 import test_process
 
 POLICY = """
@@ -149,7 +150,7 @@ class Harness(DaemonTestCase):
     def start(self, body=POLICY, **kw):
         """A daemon this test is about to break: no crash detectors at the end, but no leftovers either."""
         d = self.start_daemon(body, check=False, **kw)
-        with d.connect() as c:          # make sure a worker serves this daemon
+        with daemon.cpu_bound_connection(d) as c:     # a worker serves this daemon; the reply can be slow under load
             self.assertTrue(c.pap("alice", "alicepw").ok)
         return d
 
@@ -237,12 +238,48 @@ class Harness(DaemonTestCase):
         c.close()
         self.assertEqual(base.sockets_held(), [])
 
+    def test_harness_reads_the_findings_of_the_start(self):
+        """A crash marker and a sanitizer report that the daemon writes during its start are findings of the test."""
+        def write_findings():   # in spawnd before its execve(); start_daemon() adds the daemon to _scratch first
+            tmp = self._scratch[-1].tmp
+            with open(os.path.join(tmp, detect.CRASH_FILE), "a") as f:
+                f.write("4242\n")
+            with open(os.path.join(tmp, "ubsan.4242"), "a") as f:
+                f.write("runtime error: during the start\n")
+        d = self.start_daemon(POLICY, preexec_fn=write_findings)
+        marker, sanitizer = d.baseline.marker(), d.baseline.sanitizer()
+        d.baseline = None       # the findings are the subject of this test, not a failure of it
+        self.assertEqual(marker, ["worker crashed (SIGSEGV handler ran for pid 4242)"])
+        self.assertEqual([p.splitlines()[0] for p in sanitizer], ["sanitizer report ubsan.4242:"])
+
+    def test_harness_log_offset_after_a_record_in_progress(self):
+        """A record that is not complete when a test starts belongs to the earlier test: the log offset of the Baseline
+        is after its line feed. A log in Daemon unterminated (its format writes no line feed) gets its size."""
+        d = self.start_daemon(POLICY, unterminated=("eol",))
+        path, eol = os.path.join(d.tmp, "authorization.log"), os.path.join(d.tmp, "eol.log")
+        for name, text in ((path, "earlier line\nhalf of a rec"), (eol, "record without a line feed")):
+            with open(name, "a") as f:
+                f.write(text)
+
+        def complete():
+            with open(path, "a") as f:
+                f.write("ord\n")
+        writer = threading.Timer(0.5, complete)
+        writer.start()
+        self.addCleanup(writer.join)
+        base = detect.Baseline(d, since=d.baseline)
+        writer.join()
+        with open(path, "a") as f:
+            f.write("line of the test\n")
+        self.assertEqual(d.read_log("authorization", base.logs["authorization"]), "line of the test\n")
+        self.assertEqual(base.logs["eol"], os.path.getsize(eol))
+
     def test_harness_detects_report_between_tests(self):
         """A report written after one test's check is the next test's finding, not lost."""
         d = self.start()
         first = detect.Baseline(d)
         self.assertEqual(first.check(), [])
-        with open(os.path.join(d.tmp, "crash.pids"), "a") as f:
+        with open(os.path.join(d.tmp, detect.CRASH_FILE), "a") as f:
             f.write("4242\n")
         second = detect.Baseline(d, since=first)
         self.assertEqual(len(second.marker()), 1, "lost between two tests")
@@ -353,6 +390,41 @@ class Harness(DaemonTestCase):
         self.assertEqual(d.stop(remove=False), [])
         survivors = [p for p, s in procs.items() if detect.alive(p, s)]
         self.assertEqual(survivors, [])
+
+    @unittest.skipUnless(LINUX, "process discovery needs /proc")
+    def test_harness_teardown_kills_a_process_that_forks_all_the_time(self):
+        """A MAVIS child starts a chain: each process forks and exits at once. stop() ends the chain.
+
+        A process of the chain lives for one fork, so a look at /proc rarely sees it, and a kill by PID after a look
+        comes too late. Each process adds a byte to a file; the chain ends by itself after 300 s if stop() misses it.
+        After stop(), no process of the session of the MAVIS child may be left, also not a stopped one.
+        """
+        count = self.scratch_file("chain.count", "")
+        script = self.scratch_file("chain.py", textwrap.dedent("""\
+            import os, sys, time
+            end = time.monotonic() + 300
+            if os.fork() == 0:
+                fd = os.open(%r, os.O_WRONLY | os.O_APPEND)
+                while time.monotonic() < end:
+                    os.write(fd, b".")
+                    if os.fork():
+                        os._exit(0)
+                os._exit(0)
+            sys.stdin.buffer.read()
+            """ % count))
+        d = self.start(POLICY + "\tmavis module = external {\n\t\texec = \"%s\" \"%s\" \"%s\"\n"
+                       "\t\tchilds min = 1\n\t\tchilds max = 1\n\t}\n"
+                       % tuple(p.replace("$", "$$") for p in (sys.executable, sys.executable, script)))
+        self.assertTrue(poll(lambda: os.path.getsize(count) > 100, 10), "the chain did not start")
+        (child,) = [pid for pid in d.descendants() if (proc_stat(pid) or ("X", 0))[1] in d.workers()]
+        session = proc_stat(child)[3]
+        self.assertEqual(d.stop(remove=False), [])
+        size = os.path.getsize(count)
+        time.sleep(1)
+        self.assertEqual(os.path.getsize(count), size, "the chain survived stop()")
+        left = [pid for pid, (state, _, _, sid) in daemon.all_processes().items()
+                if sid == session and state not in ("Z", "X")]
+        self.assertEqual(left, [], "processes of the session of the MAVIS child after stop()")
 
     def test_harness_reload_waits_for_new_generation(self):
         d = self.start()
@@ -1010,6 +1082,123 @@ class Exiting(unittest.TestCase):
         p, start = self.process()
         self.assertFalse(daemon.exiting(p.pid, start))
         self.assertTrue(daemon.exiting(p.pid, start + 1))
+
+
+@unittest.skipUnless(LINUX, "the processes are found through /proc")
+class ParseOnlyEnd(unittest.TestCase):
+    """parse_only() ends the parser that "-P" forks on each path: a parse that does not end left it running."""
+
+    def config(self):
+        """A configuration whose parse waits without end: the include of a FIFO without a writer."""
+        tmp = tempfile.mkdtemp(prefix="tactest-parse-end-")
+        self.addCleanup(shutil.rmtree, tmp)
+        os.mkfifo(os.path.join(tmp, "fifo"))
+        path = os.path.join(tmp, "main.cfg")
+        with open(path, "w") as f:
+            f.write('id = spawnd { listen = { port = 4949 } }\nid = tac_plus-ng {\n\tinclude = "%s/fifo"\n}\n' % tmp)
+        self.addCleanup(self.kill_left, path)
+        return path
+
+    @staticmethod
+    def parsers(path):
+        """The pids of the processes with "-P" and path in their arguments; also those that forked without execve()."""
+        found = []
+        for pid in daemon.all_processes():
+            try:
+                with open("/proc/%d/cmdline" % pid, "rb") as f:
+                    args = f.read().split(b"\0")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if path.encode() in args and b"-P" in args and not daemon.exiting(pid):
+                found.append(pid)
+        return found
+
+    def kill_left(self, path):
+        for pid in self.parsers(path):    # a failed test must not leave a parser behind
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def assert_no_parser(self, path):
+        poll(lambda: not self.parsers(path), 5)
+        self.assertEqual(self.parsers(path), [], "the parser of -P runs on after parse_only()")
+
+    def test_timeout(self):
+        path = self.config()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            daemon.parse_only(path, timeout=1)
+        self.assert_no_parser(path)
+
+    @unittest.skipUnless(threading.current_thread() is threading.main_thread(), "signal handlers need the main thread")
+    def test_exception(self):
+        """An exception in the wait, as from a failed test or a KeyboardInterrupt."""
+        class Interrupted(Exception):
+            pass
+        path = self.config()
+
+        def waits(frame):     # in the communicate() of run_marked(), inside its try
+            inside = False
+            while frame is not None:
+                if frame.f_code.co_name == "communicate" and frame.f_globals.get("__name__") == "subprocess":
+                    inside = True
+                elif frame.f_code.co_name == "run_marked":
+                    return inside
+                frame = frame.f_back
+            return False
+
+        def interrupt(signum, frame):
+            if self.parsers(path) and waits(frame):
+                raise Interrupted
+            signal.setitimer(signal.ITIMER_REAL, 0.05)     # not yet forked, or not yet in the wait: once more
+        old = signal.signal(signal.SIGALRM, interrupt)
+        self.addCleanup(signal.signal, signal.SIGALRM, old)
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        with self.assertRaises(Interrupted):
+            daemon.parse_only(path, timeout=30)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        self.assert_no_parser(path)
+
+    def test_not_dumpable(self):
+        """A daemon file without read access gives a process that is not dumpable: its environment cannot be read."""
+        path = self.config()
+        program = os.path.join(os.path.dirname(path), "tac_plus-ng")
+        shutil.copy(daemon.binary(), program)
+        os.chmod(program, 0o111)
+        code = ("import subprocess, sys\nfrom tactest import daemon\ntry:\n"
+                "    daemon.run_marked([sys.argv[1], '-P', sys.argv[2]], 1, daemon.sanitizer_env())\n"
+                "except subprocess.TimeoutExpired:\n    print('timeout')\n")
+        p = subprocess.run([sys.executable, "-c", code, program, path], cwd=os.path.dirname(os.path.abspath(__file__)),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=30)
+        self.assertEqual(p.stdout, "timeout\n")
+        self.assert_no_parser(path)
+
+    def test_group_end(self):
+        """run-tests ends the test run through the process group (timeout(1)): the parser is in that group too."""
+        path = self.config()
+        code = "import sys\nfrom tactest import daemon\ndaemon.parse_only(sys.argv[1], timeout=60)\n"
+        p = subprocess.Popen([sys.executable, "-c", code, path], cwd=os.path.dirname(os.path.abspath(__file__)),
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: p.returncode is None and p.kill())
+        self.assertTrue(poll(lambda: self.parsers(path), 30), "no parser")
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait(10)
+        self.assert_no_parser(path)
+
+    def test_lower_cpu_limit(self):
+        """A hard CPU time limit below the timeout stays: an unprivileged process cannot raise it."""
+        tmp = tempfile.mkdtemp(prefix="tactest-parse-end-")
+        self.addCleanup(shutil.rmtree, tmp)
+        path = os.path.join(tmp, "main.cfg")
+        with open(path, "w") as f:
+            f.write("id = spawnd { listen = { port = 4949 } }\nid = tac_plus-ng {\n}\n")
+        code = ("import resource, sys\nresource.setrlimit(resource.RLIMIT_CPU, (20, 20))\nfrom tactest import daemon\n"
+                "print(*daemon.parse_only(sys.argv[1], timeout=30))\n")
+        p = subprocess.run([sys.executable, "-c", code, path], cwd=os.path.dirname(os.path.abspath(__file__)),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "0"), p.stdout)
 
 
 class SigStop(unittest.TestCase):
@@ -1886,6 +2075,14 @@ class PartialLastLine(unittest.TestCase):
         self.assertEqual(d.wait_log("masked", "\tusername secret 0 ***", timeout=0.1),
                          "first line\n\tusername secret 0 *** xxx end\n")
 
+    def test_failing_alloc_log(self):
+        alloc = FailingAlloc.__new__(FailingAlloc)  # only the reader of the wrapper log
+        alloc.log = os.path.join(self.tmp, "alloc.log")
+        self.append("alloc.log", "fail 1234\nexit 12")
+        self.assertEqual(alloc.lines(), ["fail 1234"])
+        self.append("alloc.log", "34 71\n")
+        self.assertEqual(alloc.lines(), ["fail 1234", "exit 1234 71"])
+
 
 class ScratchFiles(unittest.TestCase):
     """A failed test keeps its scratch files, also when run() makes its own result."""
@@ -1904,6 +2101,55 @@ class ScratchFiles(unittest.TestCase):
             out = Failing("test_fails").run()
         self.addCleanup(shutil.rmtree, os.path.dirname(paths[0]), True)
         self.assertEqual(len(out.failures), 1)
+        self.assertTrue(os.path.exists(paths[0]), "run() removed the files of a failed test")
+
+    def test_result_without_subtests(self):
+        """A result without addSubTest() (pytest before 9 without pytest-subtests): unittest runs the subtests in the
+        test, a failed subtest fails the test, and the test keeps its files."""
+        paths = []
+
+        class Subtests(DaemonTestCase):
+            CONFIG = None
+
+            def test_fails(self):
+                paths.append(self.scratch_file("hosts", "127.0.0.9 nas\n"))
+                with self.subTest(case="passing"):
+                    pass
+                with self.subTest(case="failing"):
+                    self.fail("on purpose")
+
+        class Result:
+            """A result with the methods of the result of pytest before 9 for a unittest test."""
+
+            def __init__(self):
+                self.calls = []
+
+            def startTest(self, test):
+                pass
+
+            def stopTest(self, test):
+                pass
+
+            def addSuccess(self, test):
+                self.calls.append(("addSuccess", None))
+
+            def addDuration(self, test, elapsed):
+                pass
+
+            def addFailure(self, test, err):
+                self.calls.append(("addFailure", str(err[1])))
+
+            def addError(self, test, err):
+                self.calls.append(("addError", repr(err[1])))
+
+            def addSkip(self, test, reason):
+                self.calls.append(("addSkip", reason))
+
+        result = Result()
+        with contextlib.redirect_stderr(io.StringIO()):
+            Subtests("test_fails").run(result)
+        self.addCleanup(shutil.rmtree, os.path.dirname(paths[0]), True)
+        self.assertEqual(result.calls, [("addFailure", "on purpose")])
         self.assertTrue(os.path.exists(paths[0]), "run() removed the files of a failed test")
 
 
@@ -1940,6 +2186,105 @@ class ScratchProbe(DaemonTestCase):
             self.assertIn("intentional subtest failure", proc.stdout)
             self.assertEqual(sorted(os.path.basename(path) for path in glob.glob(os.path.join(tmp, "tactest-*", "*"))),
                              ["failed", "subtest"], proc.stdout)
+
+
+class ScratchPathCharacters(DaemonTestCase):
+    """A scratch directory path with a character that glob or string.Template reads as syntax."""
+
+    CONFIG = None
+
+    def test_sanitizer_report_in_a_path_with_glob_characters(self):
+        """The crash detectors find a sanitizer report in a scratch directory that has "[" in its path."""
+        def write_report():     # in spawnd before its execve(); start_daemon() adds the daemon to _scratch first
+            with open(os.path.join(self._scratch[-1].tmp, "ubsan.4242"), "a") as f:
+                f.write("runtime error: during the start\n")
+        d = self.start_daemon(POLICY, name="glob-[x]", preexec_fn=write_report)
+        sanitizer = d.baseline.sanitizer()
+        d.baseline = None       # the report is the subject of this test, not a failure of it
+        self.assertIn("[x]", d.tmp)
+        self.assertEqual([p.splitlines()[0] for p in sanitizer], ["sanitizer report ubsan.4242:"])
+
+    def test_template_and_string_characters_are_refused(self):
+        """A "$", '"' or "\\" in TACTEST_WORKDIR, or a "$" in the name: scratch_dir() fails before it makes a directory.
+        A name may have the others: the tests that take such a path escape it."""
+        base = daemon.scratch_dir("refused")
+        self.addCleanup(shutil.rmtree, base)
+        cases = [(workdir, "probe") for c in '$"\\' for workdir in (os.path.join(base, "work" + c), "work" + c)]
+        for workdir, name in cases + [(base, "probe$x")]:
+            with self.subTest(workdir=workdir, name=name), mock.patch.dict(os.environ, TACTEST_WORKDIR=workdir), \
+                    self.assertRaisesRegex(daemon.DaemonError, "must not contain"):
+                daemon.scratch_dir(name)
+            self.assertEqual(os.listdir(base), [])
+        with mock.patch.dict(os.environ, TACTEST_WORKDIR=base):
+            os.rmdir(daemon.scratch_dir('probe"\\x'))     # a name may have them
+        # a relative TACTEST_WORKDIR in a current directory with a "$"
+        cwd = os.path.join(base, "cwd$x")
+        os.mkdir(cwd)
+        proc = subprocess.run([sys.executable, "-c", "from tactest import daemon; daemon.scratch_dir('probe')"],
+                              cwd=cwd, env=dict(os.environ, TACTEST_WORKDIR="work", PYTHONPATH=os.path.dirname(os.path.abspath(__file__))),
+                              capture_output=True, text=True, timeout=30, check=False)
+        self.assertIn("must not contain", proc.stderr)
+        self.assertEqual(os.listdir(cwd), [])
+
+
+class FailedReadiness(DaemonTestCase):
+    """A readiness check of start() fails after spawnd has a child: stop() still ends that child."""
+
+    CONFIG = None
+
+    def _start_with_detached_child(self, listening, error):
+        tmp = daemon.scratch_dir("failed-readiness")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        pidfile = os.path.join(tmp, "child.pid")
+
+        def fork_child():   # in spawnd before its execve(): the child stays in a session of its own when spawnd dies
+            pid = os.fork()
+            if pid == 0:
+                os.setsid()
+                os.execvp("sleep", ["sleep", "300"])
+            with open(pidfile, "w") as f:
+                f.write(str(pid))
+
+        class Probe(daemon.Daemon):
+            def _listening(self):
+                return listening()
+
+        d = Probe(POLICY, name="failed-readiness", preexec_fn=fork_child)
+        self.addCleanup(d.stop)
+        with self.assertRaisesRegex(daemon.DaemonError, error):
+            d.start()
+        child = int(open(pidfile).read())
+        start = daemon.proc_stat(child)[2]
+        self.addCleanup(lambda: daemon.alive(child, start) and os.kill(child, signal.SIGKILL))
+        self.assertEqual(d.stop(remove=False), [])
+        self.assertFalse(daemon.alive(child, start), "a child of spawnd outlived stop() after a failed start()")
+
+    def test_error_of_a_readiness_check(self):
+        """A readiness check raises."""
+        def listening():
+            raise daemon.DaemonError("probe: the readiness check fails")
+        self._start_with_detached_child(listening, "probe: the readiness check fails")
+
+    def test_readiness_timeout(self):
+        """spawnd does not get ready within READY_TIMEOUT."""
+        with mock.patch.object(daemon, "READY_TIMEOUT", 1.0):
+            self._start_with_detached_child(lambda: False, "did not accept connections")
+
+    def test_snapshot_error_keeps_the_readiness_error(self):
+        """snapshot() raises in the error path: start() raises the readiness error, and spawnd is reaped."""
+        class Probe(daemon.Daemon):
+            def _listening(self):
+                raise daemon.DaemonError("probe: the readiness check fails")
+
+            def snapshot(self):
+                raise OSError("probe: the snapshot fails")
+
+        d = Probe(POLICY, name="failed-readiness")
+        self.addCleanup(d.stop)
+        with self.assertRaisesRegex(daemon.DaemonError, "probe: the readiness check fails") as cm:
+            d.start()
+        self.assertIn("probe: the snapshot fails", "\n".join(getattr(cm.exception, "__notes__", [])))
+        self.assertIsNotNone(d.proc.returncode, "spawnd was not reaped")
 
 
 # argv: script, "opened" marker, "release" FIFO, python, directory of mavis.py; only shell builtins, so no
@@ -2042,6 +2387,34 @@ class RunTestsCollection:
         proc = self.collect(*args)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return [line for line in proc.stdout.splitlines() if "::" in line]
+
+
+
+class SanitizerEnv(unittest.TestCase):
+    """sanitizer_env() without tmp sends the reports to stderr, also when the environment sets log_path."""
+
+    def env(self, tmp):
+        asan, ubsan = (daemon._quote(os.path.join(tmp, name)) for name in ("asan", "ubsan"))
+        with mock.patch.dict(os.environ, ASAN_OPTIONS="verbosity=1:log_path=" + asan, UBSAN_OPTIONS="log_path=" + ubsan):
+            return daemon.sanitizer_env()
+
+    def test_last_log_path_is_stderr(self):
+        """The sanitizer runtimes use the last value of an option."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TACTEST_WORKDIR")) as tmp:
+            env = self.env(tmp)
+        for name in ("ASAN_OPTIONS", "UBSAN_OPTIONS"):
+            with self.subTest(name):
+                self.assertEqual(re.findall(r"(?:^|:)log_path=([^:]*)", env[name])[-1], "stderr", env[name])
+
+    @unittest.skipUnless("address" in sanitizers("tac_plus-ng"), "a build without AddressSanitizer")
+    def test_output_goes_to_stderr(self):
+        """With verbosity=1, AddressSanitizer writes lines that start with ==<pid>== to its log."""
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TACTEST_WORKDIR")) as tmp:
+            p = subprocess.run([daemon.binary(), "-v"], env=self.env(tmp), stdout=subprocess.DEVNULL,
+                               stderr=subprocess.PIPE, timeout=60, check=False)
+            files = os.listdir(tmp)
+        self.assertEqual(files, [])
+        self.assertRegex(p.stderr.decode(errors="replace"), r"(?m)^==\d+==")
 
 
 class ShardCollection(RunTestsCollection, unittest.TestCase):
@@ -2596,6 +2969,36 @@ class NamespaceRunner(unittest.TestCase):
         self.run_script("CacheDirectory.test_refusal_is_logged")
 
 
+    @unittest.skipUnless(LINUX and shutil.which("unshare"), "a user and mount namespace (Linux, unshare)")
+    def test_bind_mount_and_hidden_directory(self):
+        """run_in_namespace() with a bind mount and a hidden directory (run_with_group_db() hides the nscd socket)."""
+        tactest.skip_without_namespace(self)
+        tmp = tempfile.mkdtemp(prefix="tactest-hide-")
+        self.addCleanup(shutil.rmtree, tmp)
+        hidden, source, target = (os.path.join(tmp, name) for name in ("nscd", "source", "target"))
+        os.mkdir(hidden)
+        open(os.path.join(hidden, "socket"), "w").close()
+        for path, text in ((source, "from the test\n"), (target, "")):
+            with open(path, "w") as f:
+                f.write(text)
+        tactest.run_in_namespace(self, "test_harness.HiddenInNamespace.test_mounts",
+                                 {HiddenInNamespace.ENV: hidden, HiddenInNamespace.TARGET: target}, (source, target),
+                                 hide=[hidden])
+        self.assertEqual(os.listdir(hidden), ["socket"])
+
+
+@unittest.skipUnless(os.environ.get("TACTEST_HIDE_CHECK"), "runs in the namespace of NamespaceRunner")
+class HiddenInNamespace(unittest.TestCase):
+    ENV = "TACTEST_HIDE_CHECK"
+    TARGET = "TACTEST_HIDE_TARGET"
+
+    def test_mounts(self):
+        hidden, target = os.environ[self.ENV], os.environ[self.TARGET]
+        self.assertEqual(os.listdir(hidden), [])
+        with open(target) as f:
+            self.assertEqual(f.read(), "from the test\n")
+
+
 class SambaDcStart(unittest.TestCase):
     """samba-dc/start, its README commands and its CI steps, with stand-ins for docker and openssl."""
 
@@ -2798,6 +3201,32 @@ for line in sys.stdin.buffer:
 """
 
 
+@unittest.skipUnless(LINUX, "the CPU-time clock of another process")
+class CpuSeconds(unittest.TestCase):
+    BURN = ("import threading, time\n"
+            "def burn(seconds):\n"
+            "    end = time.thread_time() + seconds\n"
+            "    while time.thread_time() < end:\n"
+            "        pass\n"
+            "t = threading.Thread(target=burn, args=(0.2,))\n"
+            "t.start()\n"
+            "t.join()\n"
+            "burn(0.2)\n")
+
+    def test_zombie_counts_the_threads_that_ended(self):
+        """cpu_seconds() of a zombie: its main thread and a thread that ended; after the wait, ProcessLookupError."""
+        p = subprocess.Popen([sys.executable, "-c", self.BURN])
+        deadline = time.monotonic() + 30
+        while proc_stat(p.pid)[0] != "Z":
+            self.assertLess(time.monotonic(), deadline, "the child did not exit")
+            time.sleep(0.01)
+        used = daemon.cpu_seconds(p.pid)
+        p.wait()
+        self.assertGreaterEqual(used, 0.4)
+        with self.assertRaises(ProcessLookupError):
+            daemon.cpu_seconds(p.pid)
+
+
 class CpuBoundConnection(DaemonTestCase):
     CONFIG = None
     POLICY = "\tuser backend = mavis\n\tpap backend = mavis\n\truleset {\n\t\trule { script { permit } }\n\t}\n"
@@ -2811,8 +3240,7 @@ class CpuBoundConnection(DaemonTestCase):
     def test_cpu_time_of_the_back_ends(self):
         """A new process counts from 0; a process that exits counts neither its earlier time nor its time after."""
         d = self.child_work_daemon(1.0, 0.6)
-        # utime and stime are cut to clock ticks apart: 1 s can read as 0.99 s
-        with self.assertRaisesRegex(AssertionError, r"used (0\.9|1\.)\d+ s of CPU time, the limit is 0\.5 s"):
+        with self.assertRaisesRegex(AssertionError, r"used 1\.\d+ s of CPU time, the limit is 0\.5 s"):
             with tactest.cpu_bound_connection(d, budget=0.5) as c:
                 self.assertEqual(c.pap("alice", "pw").status_name, "PASS")
         with self.assertRaisesRegex(AssertionError, r"used 0\.[5-9]\d+ s of CPU time, the limit is 0\.5 s"):
@@ -2823,7 +3251,7 @@ class CpuBoundConnection(DaemonTestCase):
     def test_cpu_time_of_a_zombie(self):
         """A child that exited and that its parent did not wait for yet counts until the parent waits for it."""
         d = self.child_work_daemon(1.0, 0, "zombie")
-        with self.assertRaisesRegex(AssertionError, r"used (0\.9|1\.)\d+ s of CPU time, the limit is 0\.5 s"):
+        with self.assertRaisesRegex(AssertionError, r"used 1\.\d+ s of CPU time, the limit is 0\.5 s"):
             with tactest.cpu_bound_connection(d, budget=0.5) as c:
                 self.assertEqual(c.pap("alice", "pw").status_name, "PASS")
 
@@ -2839,7 +3267,7 @@ class CpuBoundConnection(DaemonTestCase):
                 self.assertEqual(c.pap(user, "tactest").status_name, "PASS")
         master = daemon.cpu_seconds(d.pid)
         self.assertGreaterEqual(master, 0.05)
-        self.assertGreaterEqual(daemon.tree_cpu(d)[d.pid, None] / os.sysconf("SC_CLK_TCK"), master)
+        self.assertGreaterEqual(daemon.tree_cpu(d)[d.pid, None], master)
 
     @unittest.skipUnless(LINUX, "processes are found through /proc")
     def test_exit_of_a_single_process(self):

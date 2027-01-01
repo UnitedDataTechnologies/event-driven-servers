@@ -12,7 +12,9 @@ the VRF device cannot be made (CI sets it, so that a skip cannot pass).
 """
 
 import os
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -455,6 +457,104 @@ class L3mdevAccept(VrfTestCase):
         self.assertEqual(self.seen(c), ["tactest-realm=default", "tactest-vrf="])
 
 
+class VrfListenerProtocolWarning(VrfTestCase):
+    """The start-up warning for a listener that takes TACACS+ and RADIUS checks the realm of the VRF name."""
+
+    CONFIG = None
+    SPAWND = """
+	listen { address = 10.10.10.1 port = 49 vrf = vrf-blue }
+	listen { address = 10.10.10.1 port = 50 vrf = vrf-blue realm = tenant }
+	listen { address = 10.10.10.1 port = 51 }
+"""
+    BODY = """
+	include = "%s"
+	aaa.protocol.allowed = tacacs.tcp
+	user alice {
+		password pap = clear alicepw
+	}
+	ruleset {
+		rule { script { permit } }
+	}
+	realm vrf-blue {
+		aaa.protocol.allowed = tacacs.tcp, radius.tcp
+		device blue {
+			address = 10.10.10.0/24
+			key = bluekey
+		}
+		user alice {
+			password pap = clear bluepw
+		}
+		ruleset {
+			rule { script { permit } }
+		}
+	}
+	realm tenant { }
+""" % os.path.join(SOURCE, "tac_plus-ng", "sample", "radius-dict.cfg")
+    WARNING = re.compile(r'listener \[([^]]+)\]:(\d+) accepts TACACS\+ and RADIUS; set "aaa\.protocol" to limit it$')
+
+    def warned(self, d):
+        with d.connect() as c:      # one worker: it read the listeners before this connection
+            self.assertTrue(c.pap("alice", "alicepw").ok)
+        with open(d.stderr_path) as f:
+            return [m.groups() for m in map(self.WARNING.search, f.read().splitlines()) if m]
+
+    def test_warning_for_the_listener_in_the_realm_of_its_vrf(self):
+        d = self.start_daemon(self.BODY, spawnd=self.SPAWND, debug=1 << 14)
+        self.assertEqual(self.warned(d), [(ADDRESS, "49")])
+
+    def alternative_name(self):
+        """"blue" as an alternative name of the device vrf-blue."""
+        add = subprocess.run(["ip", "link", "property", "add", "dev", VRF, "altname", "blue"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, check=False)
+        if add.returncode:
+            self.skipTest("no alternative interface name: " + add.stdout.decode("utf-8", "replace").strip())
+        self.addCleanup(subprocess.run, ["ip", "link", "property", "del", "dev", VRF, "altname", "blue"], check=False)
+
+    def take_port(self, port):
+        """Port of ADDRESS in the VRF, taken by another socket: a listener there waits for its bind."""
+        taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(taken.close)
+        taken.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, VRF.encode())
+        taken.bind((ADDRESS, port))
+        taken.listen()
+
+    def test_warning_for_a_listener_with_the_alternative_name_of_its_vrf(self):
+        """A connection gets the name of the VRF device, also for "vrf = <alternative name>": the check too."""
+        self.alternative_name()
+        d = self.start_daemon(self.BODY + "\trealm blue { }\n", spawnd="\tlisten { address = 10.10.10.1 port = 49 vrf = blue }\n",
+                              debug=1 << 14)
+        self.assertEqual(self.warned(d), [(ADDRESS, "49")])
+
+    def test_warning_for_a_listener_in_a_vrf_that_waits_for_its_bind(self):
+        """A listener that cannot bind yet has no socket: the check takes the VRF name of its "vrf" setting."""
+        self.take_port(49)
+        d = self.start_daemon(self.BODY, spawnd="\tlisten { address = 10.10.10.1 port = 49 vrf = vrf-blue bind retry delay = 60 }\n",
+                              debug=1 << 14)
+        self.assertEqual(self.warned(d), [(ADDRESS, "49")])
+
+    def test_no_warning_for_the_vrf_of_a_client_with_l3mdev_accept(self):
+        """As the manual tells: a listener without "vrf" takes the clients of each VRF, and the check knows no client."""
+        def sysctl(value):
+            with open(L3mdevAccept.SYSCTL, "w") as f:
+                f.write(value)
+        sysctl("1")
+        self.addCleanup(sysctl, "0")
+        d = self.start_daemon(self.BODY, spawnd="\tlisten { address = 10.10.10.1 port = 49 }\n", debug=1 << 14)
+        c = self.connect_vrf(49, "bluekey", device=VRF)
+        self.assertEqual(c.pap("alice", "bluepw").status_name, "PASS")     # the realm of the VRF of the client
+        self.assertEqual(self.warned(d), [])
+
+    def test_warning_for_a_listener_from_inetd_in_a_vrf(self):
+        """spawnd started by inetd: the listener from inetd has no "vrf" setting, but its socket is in the VRF."""
+        inetd = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(inetd.close)
+        inetd.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, VRF.encode())
+        inetd.bind((ADDRESS, 52))
+        inetd.listen()
+        d = self.start_daemon(self.BODY, stdin=inetd, debug=1 << 14)
+        self.assertEqual(self.warned(d), [(ADDRESS, "52")])
+
+
 DNS_POLICY = """
 	dns reverse-lookup = yes
 	dns timeout = 5
@@ -608,7 +708,7 @@ class DnsServersUnknownVrf(DnsTestCase):
 def load_tests(loader, tests, pattern):
     """The VRF tests only in the namespace; outside it, the test that runs the selected ones there."""
     classes = [VrfListener, VrfUdpListener, VrfHaproxyListener, VrfHaproxyListenerSingleProcess, VrfListenerUnknownVrf,
-               VrfListenerUnknownVrfAtTheStart, VrfListenerLateVrf, L3mdevAccept, DnsServersVrf,
+               VrfListenerUnknownVrfAtTheStart, VrfListenerLateVrf, L3mdevAccept, VrfListenerProtocolWarning, DnsServersVrf,
                DnsServersVrfChildRealm, DnsServersVrfChildRealmDevice, DnsServersVrfTwice, DnsServersUnknownVrf]
     if os.environ.get(NETNS):
         return unittest.TestSuite(loader.loadTestsFromTestCase(cls) for cls in classes)

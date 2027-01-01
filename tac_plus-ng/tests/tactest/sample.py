@@ -16,10 +16,11 @@ import os
 import re
 import textwrap
 
+from .config import DEBUG_CMD
 from .daemon import TOP
 
 COMPONENT = os.path.join(TOP, "tac_plus-ng")
-HEAD = "debug-cmd = \"echo $$CRASHPID >> '$tmp/crash.pids'\"\n"
+HEAD = DEBUG_CMD
 GENERATION_USER = "\n\tuser tactest-generation-$generation {\n\t\tpassword pap = clear tactest\n\t}\n"
 
 

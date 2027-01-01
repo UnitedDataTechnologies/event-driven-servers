@@ -11,6 +11,6 @@
 #define __PID_WRITE_H__
 #include <sys/types.h>
 struct pidfile;
-struct pidfile *pid_write(char *);
+struct pidfile *pid_write(char *, int *);	// NULL and *locked = 1: another process holds the lock
 void pid_unlink(struct pidfile **);
 #endif

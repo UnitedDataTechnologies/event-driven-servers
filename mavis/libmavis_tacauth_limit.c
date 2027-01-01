@@ -212,16 +212,16 @@ static void get_hash(mavis_ctx *mcx, av_ctx *ac, char *buf)
 }
 
 // The count is on the first line; the attribute lines after it can make the file longer than buf.
-static uint32_t read_count(int fn)
+// -1: a read error (errno), -2: the file does not start with "count = N"
+static int read_count(int fn, uint32_t *count)
 {
-    uint32_t i = 0;
     char buf[80];
     ssize_t len = Read(fn, buf, sizeof(buf) - 1);
-    if (len > 0) {
-	buf[len] = 0;
-	sscanf(buf, "count = %u", &i);
-    }
-    return i;
+    *count = 0;
+    if (len < 0)
+	return -1;
+    buf[len] = 0;
+    return sscanf(buf, "count = %u", count) == 1 ? 0 : -2;
 }
 
 // the module cannot read the count: the limit cannot apply, so the login fails, and mavis_recv_out() does not count it
@@ -282,14 +282,26 @@ static int mavis_send_in(mavis_ctx *mcx, av_ctx **ac)
     int res = MAVIS_DOWN;
     int banned = 0;
     time_t remaining = 0;
+    // an error of the open (-2), of fstat() or of read(): the module cannot read the count
+    int unreadable = fn == -2, read_errno = 0, no_count = 0;
     if (fn > -1) {
 	struct stat st;
-	int failed = fstat(fn, &st);
-	time_t left = failed ? 0 : count_left(mcx, &st);
-	// after the blacklist period the count is not valid; mavis_recv_out() starts a new one
-	if ((failed || left >= 0) && read_count(fn) >= mcx->blacklist_count) {
-	    banned = 1;
-	    remaining = left;
+	time_t left = 0;
+	if (fstat(fn, &st)) {
+	    read_errno = errno;
+	    unreadable = 1;
+	} else if ((left = count_left(mcx, &st)) >= 0) {
+	    // after the blacklist period the count is not valid; mavis_recv_out() starts a new one
+	    uint32_t i;
+	    int r = read_count(fn, &i);
+	    if (r) {
+		no_count = r == -2;
+		read_errno = errno;
+		unreadable = 1;
+	    } else if (i >= mcx->blacklist_count) {
+		banned = 1;
+		remaining = left;
+	    }
 	}
 	close(fn);
     }
@@ -298,7 +310,18 @@ static int mavis_send_in(mavis_ctx *mcx, av_ctx **ac)
 	logmsg("%s", msg);
 	free(msg);
     }
-    // the av_*() calls after the restore: they can write debug output
+    // the log and the av_*() calls after the restore: syslog() can block, and the av_*() calls can write debug output
+    if (unreadable && no_count)
+	logmsg("module %s: %s/%s has no count", MAVIS_name, mcx->hashdir, mcx->hashfile);
+    else if (unreadable && fn > -1) {
+	errno = read_errno;
+	logerr("module %s: can't read %s/%s", MAVIS_name, mcx->hashdir, mcx->hashfile);
+    }
+    if (unreadable) {
+	// the module cannot read the count: the limit cannot apply, so the request does not go on
+	logmsg("module %s: can't read the failed-login count %s/%s, the request fails", MAVIS_name, mcx->hashdir, mcx->hashfile);
+	return refuse(mcx, *ac, mcx->hashfile + 3);
+    }
     if (banned) {
 	av_setf(*ac, AV_A_USER_RESPONSE, "Authentication failure (banned for another %lld seconds) [id: %s]", (long long) remaining,
 		mcx->hashfile + 3);
@@ -389,11 +412,13 @@ static int mavis_recv_out(mavis_ctx *mcx, av_ctx **ac)
     int fn = private ? mavis_private_file(MAVIS_name, mcx->hashdir, mcx->dir, mcx->hashfile, &msg) : -1;
     uint32_t i = 0;
     struct stat st;
-    if (fn > -1 && (fstat(fn, &st) || count_left(mcx, &st) >= 0))
-	i = read_count(fn);
+    // a count that the module cannot read stays: a new file would start again at count 1
+    int unreadable = fn == -2 || (fn > -1 && fstat(fn, &st));
+    if (fn > -1 && !unreadable && count_left(mcx, &st) >= 0)
+	unreadable = read_count(fn, &i) < 0;
     if (fn > -1)
 	close(fn);
-    if (private) {
+    if (!unreadable && private) {
 	char *b = buf + snprintf(buf, size, "count = %u\n", i + 1);
 	for (int j = 0; j < AV_A_ARRAYSIZE; j++)
 	    if (val[j])
@@ -413,6 +438,9 @@ static int mavis_recv_out(mavis_ctx *mcx, av_ctx **ac)
 	logmsg("%s", msg);
 	free(msg);
     }
+    if (unreadable)
+	logmsg("module %s: can't read the failed-login count %s/%s, the count does not change", MAVIS_name, mcx->hashdir,
+	       mcx->hashfile);
     if (write_msg) {
 	logmsg("%s", write_msg);
 	free(write_msg);

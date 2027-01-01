@@ -22,6 +22,7 @@
 #endif
 #include "syscred.h"
 #include "misc/version.h"
+#include "misc/sig_segv.h"
 
 static char *service = "mavis";
 
@@ -212,6 +213,8 @@ int main(int argc, char **argv)
     int c;
 
     char buf[256];
+
+    backend_set_not_dumpable();
 
     while ((c = getopt(argc, argv, "s:")) != EOF)
 	switch (c) {

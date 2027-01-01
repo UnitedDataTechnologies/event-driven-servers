@@ -40,6 +40,7 @@ import functools
 import glob
 import os
 import re
+import resource
 import select
 import shutil
 import signal
@@ -50,6 +51,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 from . import config, portspace, radius
 from .tacacs import Closed, Connection, ProtocolError
@@ -68,6 +70,23 @@ TOP = os.path.dirname(os.path.dirname(TESTS))
 LINUX = os.path.isdir("/proc/self/task")
 # the machine for the 64-bit system call numbers in the tests; None in a 32-bit Python, which uses another table
 SYSCALL_MACHINE = os.uname().machine if ctypes.sizeof(ctypes.c_void_p) == 8 else None
+
+
+def line_end(path, timeout=5.0):
+    """The size of file path (0 if it does not exist) once it ends with a line feed: an offset for the lines that come
+    after it. A writer can still be in the middle of a line when the size is read."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            return 0
+        if data.endswith(b"\n") or not data:
+            return len(data)
+        if time.monotonic() > deadline:
+            raise AssertionError("%s ends inside a line after %.0f s: %r" % (path, timeout, data[-200:]))
+        select.select([], [], [], 0.02)
 
 
 def complete_lines(text):
@@ -224,6 +243,9 @@ def sanitizer_env(tmp=None, suppressions=SUPPRESSIONS):
     if tmp:
         asan.append("log_path=" + _quote(os.path.join(tmp, "asan")))
         ubsan.append("log_path=" + _quote(os.path.join(tmp, "ubsan")))
+    else:
+        asan.append("log_path=stderr")
+        ubsan.append("log_path=stderr")
     env["ASAN_OPTIONS"] = ":".join(asan)
     env["UBSAN_OPTIONS"] = ":".join(ubsan)
     return env
@@ -249,6 +271,13 @@ def sanitizers(name):
 
 def scratch_dir(name):
     base = os.environ.get("TACTEST_WORKDIR")
+    top = os.path.abspath(base or tempfile.gettempdir())
+    path = os.path.join(top, name)
+    # string.Template reads "$" in the test bodies that hold scratch paths; config.BASE puts $tmp into configuration
+    # strings without escapes, so the directory of all scratch paths must not have a '"' or a "\\"
+    if "$" in path or any(c in top for c in '"\\'):
+        raise DaemonError('a scratch directory path must not contain "$", and its directory no \'"\' or "\\": %s'
+                          % path)
     if base:
         os.makedirs(base, exist_ok=True)
     return tempfile.mkdtemp(prefix="tactest-%s-" % name, dir=base or None)
@@ -449,13 +478,82 @@ def parse_only(path, cwd=None, timeout=30, program="tac_plus-ng", options=(), pr
     options go before "-P", e.g. ("-d", "1", "-D") for the messages of ssl_init().
     preexec_fn runs in the child before the exec, e.g. to set a resource limit.
     """
-    p = subprocess.run([binary(program)] + list(options) + ["-P", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       stdin=subprocess.DEVNULL, timeout=timeout, cwd=cwd, env=sanitizer_env(), preexec_fn=preexec_fn)
-    code = p.returncode
-    out = p.stdout.decode("utf-8", "replace")
+    code, out = run_marked([binary(program)] + list(options) + ["-P", path], timeout, sanitizer_env(),
+                           stderr=subprocess.STDOUT, cwd=cwd, preexec_fn=preexec_fn)
+    out = out.decode("utf-8", "replace")
     if code >= 128:
         return 128 - code, out
     return code, out
+
+
+MARK = "TACTEST_MARK"   # in the environment of the processes of run_marked(), also of those that they fork
+
+
+def marked_env(env):
+    """(env with a new mark, the mark) for the processes that end_marked() ends."""
+    mark = uuid.uuid4().hex
+    return {**env, MARK: mark}, mark
+
+
+def end_marked(proc, mark):
+    """SIGKILL proc and its descendants, and each process with mark in its environment (Linux: also after the end of
+    its parent). The descendants: also those whose environment cannot be read (not dumpable, or just after execve())."""
+    if proc.returncode is None:
+        tree, todo = [], [proc.pid] if LINUX else []
+        while todo:
+            found = list(children(todo.pop()))
+            tree += found
+            todo += found
+        for pid in [proc.pid] + tree:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+    if not LINUX:
+        return
+    entry = ("%s=%s" % (MARK, mark)).encode()
+    found, deadline = True, time.monotonic() + STOP_TIMEOUT
+    while found:    # a process that a found one forked before its end comes in the next pass
+        if time.monotonic() > deadline:
+            raise DaemonError("a process with %s=%s did not end after SIGKILL" % (MARK, mark))
+        found = False
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open("/proc/%s/environ" % name, "rb") as f:
+                    if entry not in f.read().split(b"\0"):
+                        continue
+            except OSError:     # gone, a zombie, or a process of another user
+                continue
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(name), signal.SIGKILL)
+                found = True
+        if found:
+            time.sleep(0.01)
+
+
+def run_marked(argv, timeout, env, preexec_fn=None, **kw):
+    """(exit code, stdout) of argv; SIGKILL ends all its processes on each path that can leave one behind.
+
+    "-P" forks the parser: a kill of the parent only left a parser that did not end. The processes stay in the
+    process group of the caller, which timeout(1) of run-tests ends. The CPU time limit ends a parse that loops,
+    also after an end of the caller without its cleanup. kw: more arguments for subprocess.Popen().
+    """
+    env, mark = marked_env(env)
+
+    def setup():
+        hard = resource.getrlimit(resource.RLIMIT_CPU)[1]
+        limit = int(timeout) + 1 if hard == resource.RLIM_INFINITY else min(int(timeout) + 1, hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (limit, limit))    # at the hard limit: SIGKILL, not SIGXCPU
+        if preexec_fn is not None:
+            preexec_fn()
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=env, preexec_fn=setup,
+                          **kw) as p:
+        try:
+            out, _ = p.communicate(timeout=timeout)
+        except BaseException:
+            end_marked(p, mark)
+            raise
+        if p.returncode < 0:    # the parent ended by a signal: a process that it forked can still run
+            end_marked(p, mark)
+    return p.returncode, out
 
 
 def ipv6_available():
@@ -581,6 +679,65 @@ def catches_sigterm(pid):
         return bool(signal_masks(pid)["SigCgt"] & (1 << (signal.SIGTERM - 1)))
     except OSError:
         return False
+
+
+def blocked_syscall(statement):
+    """The number of the system call in which a Python process waits in statement (Linux)."""
+    script = "import select, sys\nsys.stdout.write('ready\\n')\nsys.stdout.flush()\n%s\n" % statement
+    with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE) as p:
+        try:
+            deadline = time.monotonic() + 5
+            if not select.select([p.stdout], [], [], 5)[0]:
+                raise AssertionError("the helper for %s did not start within 5 s" % statement)
+            p.stdout.readline()
+            numbers = []
+            # the same number twice in interruptible sleep: the helper waits there, not in a page fault on its way
+            while len(numbers) < 2 or numbers[-1] != numbers[-2] or numbers[-1] is None:
+                if time.monotonic() > deadline:
+                    raise AssertionError("no system call of a process in %s: %s" % (statement, numbers))
+                number = waiting_syscall(p.pid)
+                numbers.append(number if proc_stat(p.pid)[0] == "S" else None)
+                select.select([], [], [], 0.02)
+            return numbers[-1]
+        finally:
+            p.kill()
+
+
+def waiting_syscall(pid):
+    """The number of the system call of pid from /proc/<pid>/syscall, or None while pid runs or is gone."""
+    try:
+        with open("/proc/%d/syscall" % pid) as f:
+            field = f.read().split(" ", 1)[0]
+    except (FileNotFoundError, ProcessLookupError):
+        if not os.path.exists("/proc/self/syscall"):
+            raise RuntimeError("no /proc/<pid>/syscall: the kernel needs CONFIG_HAVE_ARCH_TRACEHOOK") from None
+        return None
+    return int(field) if field.lstrip("-").isdigit() else None
+
+
+@functools.cache
+def event_loop_waits():
+    """The system calls in which the event loop of the daemon waits: epoll_wait(), poll() and select() of the C
+    library, as their numbers differ between architectures and C libraries (Linux). None where the host denies the
+    read of /proc/<pid>/syscall of a child (kernel.yama.ptrace_scope 2 or 3): then there is no such check."""
+    try:
+        return frozenset(blocked_syscall(s) for s in ("select.epoll().poll()", "select.poll().poll()",
+                                                      "select.select([], [], [])"))
+    except PermissionError:
+        return None
+
+
+def in_event_loop(pid):
+    """True while pid waits in the event loop: its start is over, and the first poll found no failed watch (Linux).
+
+    A failed watch makes the next poll use the timeout 0, so the process does not sleep there. Also True where
+    event_loop_waits() is None.
+    """
+    waits = event_loop_waits()
+    if waits is None:
+        return True
+    first = waiting_syscall(pid)
+    return (first in waits and (proc_stat(pid) or ("gone",))[0] == "S" and waiting_syscall(pid) == first)
 
 
 def all_processes():
@@ -926,58 +1083,100 @@ def listen_addresses(pid):
     raise DaemonError("no way to find the listening sockets of a process on %s" % sys.platform)
 
 
+_libc = ctypes.CDLL(None)
+
+
 def cpu_seconds(pid):
-    """utime + stime of a process (Linux)."""
-    with open("/proc/%d/stat" % pid) as f:
-        fields = f.read().rsplit(")", 1)[1].split()
-    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    """The CPU time in s of process pid, all its threads (also the ones that ended), and of a zombie (Linux).
 
-
-def cpu_ns(pid):
-    """The CPU time of a process in nanoseconds, from /proc/<pid>/schedstat (Linux); cpu_seconds() counts 10 ms ticks."""
-    with open("/proc/%d/schedstat" % pid) as f:
-        return int(f.read().split()[0])
+    It reads the CPU-time clock of the process, which counts in ns. /proc/<pid>/stat counts in clock ticks (10 ms),
+    and /proc/<pid>/schedstat counts only the main thread. ProcessLookupError: pid is gone, or its parent waited for it.
+    """
+    clock = ctypes.c_int()
+    rc = _libc.clock_getcpuclockid(pid, ctypes.byref(clock))
+    if rc == errno.ESRCH:
+        raise ProcessLookupError(rc, os.strerror(rc), pid)
+    if rc:      # for example EPERM in a sandbox: not a process that is gone
+        raise OSError(rc, os.strerror(rc), pid)
+    try:
+        return time.clock_gettime_ns(clock.value) / 1e9
+    except OSError as e:
+        if e.errno != errno.EINVAL:     # the parent waited for pid after clock_getcpuclockid()
+            raise
+        raise ProcessLookupError(errno.ESRCH, os.strerror(errno.ESRCH), pid) from e
 
 
 def tree_cpu(d):
-    """{(pid, start time): utime + stime in clock ticks} of the master of d and its descendants, zombies too (Linux)."""
+    """{(pid, start time): CPU time in s} of the master of d and its descendants, zombies too (Linux)."""
     out = {}
     # the master is a child of this process that is not waited for: its PID stays its own
     for pid, start in {d.pid: None, **d.descendants(zombies=True)}.items():
         try:
-            with open("/proc/%d/stat" % pid) as f:
-                fields = f.read().rsplit(")", 1)[1].split()
-        except (FileNotFoundError, ProcessLookupError):
-            continue        # the process exited after descendants() saw it
-        if start is None or int(fields[19]) == start:      # not another process with the PID
-            out[pid, start] = int(fields[11]) + int(fields[12])
+            used = cpu_seconds(pid)
+        except ProcessLookupError:
+            continue
+        stat = proc_stat(pid)   # after the clock: the PID was not used again before the clock was read
+        if stat is None or start is not None and stat[2] != start:
+            continue        # the process exited after descendants() saw it, or another process has the PID
+        out[pid, start] = used
     return out
 
 
 @contextlib.contextmanager
-def cpu_bound_connection(d, budget=CPU_BUDGET, timeout=REPLY_TIMEOUT, **kw):
-    """A connection to d with a long wait (timeout s) for a reply, and a bound for the CPU time of the daemon.
+def cpu_bound(d, budget=CPU_BUDGET):
+    """A bound for the CPU time of the daemon d in the block (Linux); off Linux, no bound.
 
-    Under load, a reply takes much longer than the CPU time it needs. While the connection is open, the master, the
-    workers and their back-ends must use less than budget s of CPU time, and neither the master nor a worker may exit.
-    Off Linux, with no CPU times, the wait for the reply is the bound: budget s.
+    In the block, the master, the workers and their back-ends must use less than budget s of CPU time, and neither
+    the master nor a worker may exit. Limit: a process that exits in the block is not counted.
+    """
+    if not LINUX:
+        yield
+        return
+    workers, before = d.workers(), tree_cpu(d)
+    yield
+    after, now = tree_cpu(d), d.workers()
+    if d.proc.poll() is not None:
+        raise AssertionError("%s exited with code %s" % (d.program, d.proc.returncode))
+    if not workers.items() <= now.items():
+        raise AssertionError("a worker exited: %s, then %s" % (sorted(workers), sorted(now)))
+    used = sum(t - before.get(key, 0) for key, t in after.items())
+    if used >= budget:
+        raise AssertionError("the daemon and its back-ends used %.2f s of CPU time, the limit is %.1f s" % (used, budget))
+
+
+@contextlib.contextmanager
+def cpu_bound_connection(d, budget=CPU_BUDGET, timeout=REPLY_TIMEOUT, **kw):
+    """A connection to d with a long wait (timeout s) for a reply, and cpu_bound(d, budget) while it is open.
+
+    Under load, a reply takes much longer than the CPU time it needs. Off Linux, with no CPU times, the wait for the
+    reply is the bound: budget s.
     """
     if not LINUX:
         with d.connect(timeout=budget, **kw) as c:
             yield c
         return
-    workers, before = d.workers(), tree_cpu(d)
-    with d.connect(timeout=timeout, **kw) as c:
-        yield c
-        after, now = tree_cpu(d), d.workers()
-    if d.proc.poll() is not None:
-        raise AssertionError("%s exited with code %s" % (d.program, d.proc.returncode))
-    if not workers.items() <= now.items():
-        raise AssertionError("a worker exited: %s, then %s" % (sorted(workers), sorted(now)))
-    # limit: a process that exits while the connection is open is not counted
-    used = sum(t - before.get(key, 0) for key, t in after.items()) / os.sysconf("SC_CLK_TCK")
-    if used >= budget:
-        raise AssertionError("the daemon and its back-ends used %.2f s of CPU time, the limit is %.1f s" % (used, budget))
+    c = None
+    try:
+        with cpu_bound(d, budget):     # the CPU time is read before the connection closes
+            c = d.connect(timeout=timeout, **kw)
+            yield c
+    finally:
+        if c is not None:
+            c.close()
+
+
+def stopped_or_gone(pid, starttime):
+    """True if pid is stopped (SIGSTOP), a zombie, gone, or a recycled PID."""
+    st = proc_stat(pid)
+    return st is None or st[2] != starttime or st[0] in ("T", "t", "Z", "X")
+
+
+def _signal(send, target, sig):
+    """send(target, sig) (os.kill or os.killpg); a target that is gone is not an error."""
+    try:
+        send(target, sig)
+    except ProcessLookupError:
+        pass
 
 
 def alive(pid, starttime=None):
@@ -992,12 +1191,13 @@ def alive(pid, starttime=None):
 
 class Daemon:
     def __init__(self, body="", name="daemon", key=config.KEY, address="127.0.0.1",
-                 spawnd="", top="", template=config.BASE, suppressions=SUPPRESSIONS, udp=False, listen=None,
+                 spawnd="", top="", template=config.BASE, suppressions=SUPPRESSIONS, udp=False, udp_options="", listen=None,
                  program="tac_plus-ng", debug=None, inherit=None, pass_fds=(), env=None, preexec_fn=None,
-                 coredump=True, stdin=subprocess.DEVNULL):
+                 coredump=True, stdin=subprocess.DEVNULL, unterminated=()):
         """program: the daemon in sbin, tac_plus-ng or tac_plus (with template=config.TAC_PLUS).
 
         udp: also listen for RADIUS on a UDP port (udp_port) of the same address.
+        udp_options: more options of that listener, e.g. "aaa.protocol = radius.udp".
         inherit: with udp, a bound UDP socket that spawnd takes over as at a SIGHUP
         (SPAWND_LISTEN_FDS); udp_port is its port.
 
@@ -1017,10 +1217,14 @@ class Daemon:
 
         coredump: add "coredump directory" (the scratch directory), which keeps spawnd and the workers dumpable.
         The crash detectors and many tests read /proc/<pid>/fd, which a process that is not dumpable hides.
+
+        unterminated: the names of the logs whose format writes no line feed at the end of a record (log_offset()).
         """
         self.body, self.key, self.address = body, key, address
+        self.unterminated = frozenset(unterminated)
         self.debug = debug
         self.udp = udp
+        self.udp_options = udp_options
         self.udp_port = None
         self.inherit = inherit
         self.pass_fds = tuple(pass_fds)
@@ -1048,7 +1252,7 @@ class Daemon:
     def config_text(self):
         spawnd = self.spawnd
         if self.udp:
-            spawnd += "\tlisten { address = %s port = %d protocol = UDP }\n" % (self.address, self.udp_port)
+            spawnd += "\tlisten { address = %s port = %d protocol = UDP %s }\n" % (self.address, self.udp_port, self.udp_options)
         for name, options in self.listen.items():
             spawnd += "\tlisten { address = %s port = %d %s }\n" % (self.address, self.ports[name], options)
         text = config.render(self.template, tmp=self.tmp, address=self.address, port=self.port, key=self.key,
@@ -1126,6 +1330,20 @@ class Daemon:
                           % (self.program, self.exit_code, self.stderr_tail()))
 
     def _wait_ready(self):
+        try:
+            return self._wait_ready_loop()
+        except BaseException as e:  # also an error of a readiness check: no daemon may stay after a failed start()
+            if self.proc.poll() is None:
+                try:
+                    self.snapshot()     # before the reap: stop() finds the descendants only in seen
+                except Exception as snap:   # start() raises the readiness error, with this one as a note
+                    e.add_note("snapshot() before the kill of spawnd failed: %r" % snap)
+                finally:
+                    self.proc.kill()
+                    self.proc.wait()
+            raise
+
+    def _wait_ready_loop(self):
         deadline = time.monotonic() + READY_TIMEOUT
         while time.monotonic() < deadline:
             code = self.proc.poll()
@@ -1136,15 +1354,26 @@ class Daemon:
             # is no worker child to wait for. That process listens before it
             # reads the configuration and sets its SIGTERM handler: a stop()
             # in between ends it by the default action, so wait for the handler.
-            if self._listening() and (not LINUX or self.workers()
-                                      or (self.single_process and catches_sigterm(self.pid))):
+            # The first turn of the event loop can still exit (a failed watch): wait for the loop too.
+            if self._listening() and (not LINUX or (self.workers()
+                                                    or (self.single_process and catches_sigterm(self.pid)))
+                                      and self._in_event_loop()):
                 self.snapshot()
                 return None
             select.select([], [], [], 0.02)
-        self.proc.kill()
-        self.proc.wait()
         raise DaemonError("%s did not accept connections within %.0f s\n%s"
                           % (self.program, READY_TIMEOUT, self.stderr_tail()))
+
+    def _in_event_loop(self):
+        try:
+            return in_event_loop(self.pid)
+        except PermissionError as e:
+            if exiting(self.pid):   # past exit_mm(): _wait_ready() takes the exit code
+                return False
+            if not self.coredump:   # spawnd is not dumpable: the check stops at the workers
+                return True
+            raise DaemonError("cannot read /proc/%d/syscall (%s): start() needs it to see the event loop of spawnd"
+                              % (self.pid, e.strerror)) from None
 
     def _listening(self):
         # not just "something accepts on the port": the port may belong to someone else
@@ -1181,6 +1410,14 @@ class Daemon:
         except OSError:
             return 0
 
+    def log_end(self, name, timeout=5.0):
+        """line_end() of log <name>."""
+        return line_end(os.path.join(self.tmp, name + ".log"), timeout)
+
+    def log_offset(self, name):
+        """The offset of log <name> for the checks of a test: log_end(), or the size for a log in unterminated."""
+        return self.log_size(name) if name in self.unterminated else self.log_end(name)
+
     def read_log(self, name, offset=0):
         try:
             with open(os.path.join(self.tmp, name + ".log"), "rb") as f:
@@ -1193,7 +1430,7 @@ class Daemon:
         """Wait until log <name> (authentication, authorization, accounting) contains text.
 
         Only the part from byte offset on is searched; DaemonTestCase.wait_log()
-        passes the size the log had when the test started. The worker writes
+        passes log_offset() of the start of the test. The worker writes
         log lines after it sent the reply, so a log is never checked right
         after the answer arrived. Only complete lines are searched and returned;
         whole_lines=False is for a log whose format writes no line feed.
@@ -1326,7 +1563,8 @@ class Daemon:
         Every PID ever seen below the master is killed by PID. So is every
         process in the session of a worker seen: a worker calls setsid(), so
         the MAVIS children of a worker that died are found by their session
-        id after they were reparented away from the master.
+        id after they were reparented away from the master. _freeze() stops
+        them all before the kill, so no process forks a child that the kill misses.
         """
         problems = []
         if self.proc is not None and not self.stopped:
@@ -1344,14 +1582,12 @@ class Daemon:
                         problems.append("master %d ignored SIGTERM for %.0f s" % (self.pid, STOP_TIMEOUT))
                     self.proc.kill()
                     self.proc.wait()
-            self._sweep_sessions()
-            for pid, start in self.seen.items():
-                if alive(pid, start):
-                    try:
-                        os.kill(pid, signal.SIGKILL)
-                    except OSError as e:
-                        if e.errno != errno.ESRCH:
-                            raise
+            try:
+                self._freeze()
+            finally:
+                for pid, start in self.seen.items():
+                    if alive(pid, start):
+                        _signal(os.kill, pid, signal.SIGKILL)
             deadline = time.monotonic() + STOP_TIMEOUT
             left = list(self.seen.items())
             while left and time.monotonic() < deadline:
@@ -1365,16 +1601,34 @@ class Daemon:
             self.remove()
         return problems
 
-    def _sweep_sessions(self):
+    def _freeze(self):
+        """SIGSTOP the processes seen and their process groups; add and stop the processes of their sessions and
+        their children, until a look at /proc finds no new process.
+
+        A stopped process cannot fork: after the last look, no process of the daemon starts. A process group gets the
+        signal as a whole, so a child that a member forks in the meantime stops too.
+        """
         if not LINUX:
             return
-        procs = all_processes()
-        # a session leader we saw, unless its PID now belongs to someone else
-        sessions = {pid: start for pid, start in self.seen.items()
-                    if pid != os.getsid(0) and (pid not in procs or procs[pid][2] == start)}
-        for pid, (state, _, start, sid) in procs.items():
-            if sid in sessions and start >= sessions[sid] and state not in ("Z", "X"):
-                self.seen.setdefault(pid, start)
+        own = (os.getpgrp(), os.getsid(0))
+        deadline = time.monotonic() + STOP_TIMEOUT
+        while True:
+            # a leader we saw, unless a live process with another start time has its PID; the group of a gone leader can live on
+            leaders = {pid: start for pid, start in self.seen.items()
+                       if pid not in own and (proc_stat(pid) or (0, 0, start))[2] == start}
+            live = {pid: start for pid, start in self.seen.items() if alive(pid, start)}
+            for pid in leaders:
+                _signal(os.killpg, pid, signal.SIGSTOP)
+            for pid in live:
+                _signal(os.kill, pid, signal.SIGSTOP)
+            while time.monotonic() < deadline and not all(stopped_or_gone(p, s) for p, s in live.items()):
+                select.select([], [], [], 0.01)
+            new = {pid: start for pid, (state, ppid, start, sid) in all_processes().items()
+                   if self.seen.get(pid) != start and state not in ("Z", "X")
+                   and (sid in leaders and start >= leaders[sid] or ppid in live and start >= live[ppid])}
+            self.seen.update(new)
+            if not new or time.monotonic() >= deadline:
+                return
 
     def remove(self):
         """Delete the scratch directory, unless TACTEST_KEEP is set."""

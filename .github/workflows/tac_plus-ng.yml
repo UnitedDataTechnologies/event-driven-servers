@@ -25,7 +25,7 @@
 # ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 # POSSIBILITY OF SUCH DAMAGE.
 
-# Build tac_plus-ng and tac_plus and run tac_plus-ng/tests (see tac_plus-ng/tests/README).
+# Build tac_plus-ng, tac_plus and mavisd and run tac_plus-ng/tests (see tac_plus-ng/tests/README).
 # The YAML only installs packages and calls tac_plus-ng/tests/run-tests, so a
 # local run and a CI run are the same thing.
 
@@ -39,6 +39,7 @@ on:
       - "tac_plus/**"
       - "tactester/**"
       - "mavis/**"
+      - "mavisd/**"
       - "misc/**"
       - configure
       - GNUmakefile
@@ -51,6 +52,7 @@ on:
       - "tac_plus/**"
       - "tactester/**"
       - "mavis/**"
+      - "mavisd/**"
       - "misc/**"
       - configure
       - GNUmakefile

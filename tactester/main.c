@@ -123,6 +123,7 @@ static void parse_server(struct sym *sym, int skip)
     parse(sym, S_openbra);
     char *d_port = NULL;
     char *d_addr = NULL;
+    int s_port = 0;
     while (1) {
 	switch (sym->code) {
 	case S_eof:
@@ -139,6 +140,8 @@ static void parse_server(struct sym *sym, int skip)
 	    strcat(d_addr, d_port);
 	    if (conn_set_peer(conn, d_addr))
 		parse_error(sym, "Destination %s not parsable\n", d_addr);
+	    if (s_port && su_set_port(&conn->su_local, (uint16_t) s_port))
+		parse_error(sym, "Source port needs a source address\n");
 	    return;
 	case S_protocol:
 	    sym_get(sym);
@@ -189,11 +192,24 @@ static void parse_server(struct sym *sym, int skip)
 	    continue;
 	case S_source:
 	    sym_get(sym);
-	    parse(sym, S_address);
-	    parse(sym, S_equal);
-	    if (!skip && conn_set_local(conn, sym->buf))
-		parse_error(sym, "Source address %s not parseable\n", sym->buf);
-	    sym_get(sym);
+	    switch (sym->code) {
+	    case S_address:
+		sym_get(sym);
+		parse(sym, S_equal);
+		if (!skip && conn_set_local(conn, sym->buf))
+		    parse_error(sym, "Source address %s not parseable\n", sym->buf);
+		sym_get(sym);
+		continue;
+	    case S_port:
+		sym_get(sym);
+		parse(sym, S_equal);
+		s_port = parse_int(sym);
+		if (s_port < 1 || s_port > 65535)
+		    parse_error(sym, "Source port %d is not in the range 1 to 65535\n", s_port);
+		continue;
+	    default:
+		parse_error_expect(sym, S_address, S_port, S_unknown);
+	    }
 	    continue;
 	case S_tls:
 	    sym_get(sym);
@@ -369,14 +385,13 @@ static void usage()
     fprintf(stderr, "Options:\n");
     fprintf(stderr, "  -P                  parse only\n");
     fprintf(stderr, "  -d <debuglevel>     (set debug level)\n");
-    fprintf(stderr, "  -A <attribute>      attributes for acct/authz\n");
     fprintf(stderr, "  -u <user>           user name [%s]\n", arg_user);
     fprintf(stderr, "  -p <password>       user password [%s]\n", arg_pass);
     fprintf(stderr, "  -m <mode>           (authc, authz, acct) [authz]\n");
     fprintf(stderr, "  -R <client_ip>      remote client ip [127.0.0.1]\n");
     fprintf(stderr, "  -T <tty_port>       tty name [%s]\n", arg_tty);
     fprintf(stderr, "  -A <authen_type>    TACACS+ authen_type (ascii, pap) [ascii]\n");
-    fprintf(stderr, "  -M <authen_method>  [tacacsplus]\n");
+    fprintf(stderr, "  -M <authen_method>  TACACS+ authen_method (none, line, enable, local, tacplus, radius) [tacplus]\n");
     fprintf(stderr, "  -S <authen_service> TACACS+ authen_service (login, enable) [login]\n");
     fprintf(stderr, "  -C <config_file>    [%s]\n", arg_config);
     fprintf(stderr, "  -I <config_id>      [%s]\n", arg_config_id);
@@ -446,7 +461,7 @@ int main(int argc, char *argv[])
 	    else if (!strcmp(optarg, "acct"))
 		mode = AAA_ACCT;
 	    else {
-		fprintf(stderr, "Unknown mode \"%s\"s, recognized modes are: authc authz acct\n", optarg);
+		fprintf(stderr, "Unknown mode \"%s\", recognized modes are: authc authz acct\n", optarg);
 		exit(-1);
 	    }
 	    break;
@@ -456,12 +471,13 @@ int main(int argc, char *argv[])
 	    else if (!strcmp(optarg, "ascii"))
 		tac_authen_pap = 0;
 	    else {
-		fprintf(stderr, "Unknown TACACS+ authentication mode \"%s\"s, recognized modes are: ascii pap\n", optarg);
+		fprintf(stderr, "Unknown TACACS+ authentication mode \"%s\", recognized modes are: ascii pap\n", optarg);
 		exit(-1);
 	    }
 	    break;
+	case 'M':
 	    if (!strcmp(optarg, "none"))
-		tac_authen_meth = 1;
+		tac_authen_meth = TAC_PLUS_AUTHEN_METH_NONE;
 	    else if (!strcmp(optarg, "line"))
 		tac_authen_meth = TAC_PLUS_AUTHEN_METH_LINE;
 	    else if (!strcmp(optarg, "enable"))
@@ -473,7 +489,7 @@ int main(int argc, char *argv[])
 	    else if (!strcmp(optarg, "radius"))
 		tac_authen_meth = TAC_PLUS_AUTHEN_METH_RADIUS;
 	    else {
-		fprintf(stderr, "Unknown TACACS+ authentication mode \"%s\"s, recognized modes are: ascii pap\n", optarg);
+		fprintf(stderr, "Unknown TACACS+ authentication method \"%s\", recognized methods are: none line enable local tacplus radius\n", optarg);
 		exit(-1);
 	    }
 	    break;

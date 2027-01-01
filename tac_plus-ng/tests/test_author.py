@@ -212,7 +212,7 @@ class ReplyArgumentLimits(ReplyArgumentLimitTests, DaemonTestCase):
 
     def test_authorization_log_shows_the_fail(self):
         for user, logged in (("long255", "permit [x=A"), ("long256", "deny []"), ("many256", "deny []")):
-            offset = self.daemon.log_size("rargs")
+            offset = self.daemon.log_end("rargs")
             self.author(user)
             self.assertIn(user + " " + logged, self.daemon.wait_log("rargs", user, offset=offset))
 

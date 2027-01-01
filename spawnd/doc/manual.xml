@@ -823,11 +823,13 @@ id = tac_plus {
       <section>
         <title>Init scripts</title>
         <para>The distribution comes with a couple of System V style init
-        scripts, e.g. <literal>tac_plus/doc/etc_init.d_tac_plus</literal>.
-        Copy this script to a location appropriate to your system (e.g.
+        scripts, e.g. <literal>tac_plus/extra/etc_init.d_tac_plus</literal>.
+        Copy this script with mode 0755 to a location appropriate to your system (e.g.
         <literal>/etc/init.d/tac_plus</literal> and create the relevant
         symbolic or hardlinks. See your systems documentation for
         details.</para>
+        <para>The init scripts set the core file limit to 0 (<literal>ulimit -c</literal>), because core files can hold keys and passwords. The variable <literal>CORELIMIT</literal> sets the value: <literal>0</literal> or <literal>unlimited</literal>. For other values, the script stops with an error. If you set <literal>coredump directory</literal>, set <literal>CORELIMIT=unlimited</literal> in the file that the script reads at the start (for example <literal>/etc/default/tacplus-tac_plus</literal>). A new value applies at the next <literal>start</literal> of the script: it sets the limit, checks the configuration, and then stops the running daemon and starts it again. <literal>restart</literal> and <literal>reload</literal> only send <literal>SIGHUP</literal>, and the daemon keeps its limit.</para>
+        <para>If the init scripts run as root and the <literal>setpriv</literal> program of util-linux is available, the init scripts of <emphasis role="bold">tac_plus-ng</emphasis> and <emphasis role="bold">tac_plus</emphasis> run the configuration check and the daemon with <literal>setpriv --bounding-set</literal> at <literal>start</literal>. Then the daemon keeps only the capabilities in the variable <literal>CAPS</literal>: by default <literal>net_bind_service,setuid,setgid,net_raw,dac_override,chown,audit_write</literal> (the <emphasis role="bold">tac_plus-ng</emphasis> documentation, "Running with fewer privileges", tells why). Set <literal>CAPS</literal> in the file that the script reads at the start, as a list with commas, or set <literal>CAPS=all</literal> to start the daemon without this limit. For other values, and for a name that <literal>setpriv</literal> does not know, the script stops with an error before it stops a running daemon. Root without <literal>CAP_SETPCAP</literal> (for example in a container) cannot limit the capabilities: then the script also stops with an error, and you must set <literal>CAPS=all</literal>. With <literal>userid</literal> or <literal>groupid</literal>, keep <literal>setuid</literal> and <literal>setgid</literal> in <literal>CAPS</literal>: the configuration check does not change the user, so it cannot find this error. The <literal>setpriv</literal> program of BusyBox cannot set the capabilities: without the <literal>setpriv</literal> program of util-linux, the script starts the daemon without this limit. The init scripts of <emphasis role="bold">ftpd</emphasis> and <emphasis role="bold">tcprelay</emphasis> have <literal>CAPS=all</literal>.</para>
       </section>
       <section>
         <title>launchd</title>
@@ -850,8 +852,13 @@ id = tac_plus {
     &lt;/array&gt;
     &lt;key&gt;KeepAlive&lt;/key&gt;
         &lt;dict&gt; &lt;key&gt;NetworkState&lt;/key&gt; &lt;true/&gt; &lt;/dict&gt;
+    &lt;key&gt;SoftResourceLimits&lt;/key&gt;
+        &lt;dict&gt; &lt;key&gt;Core&lt;/key&gt; &lt;integer&gt;0&lt;/integer&gt; &lt;/dict&gt;
+    &lt;key&gt;HardResourceLimits&lt;/key&gt;
+        &lt;dict&gt; &lt;key&gt;Core&lt;/key&gt; &lt;integer&gt;0&lt;/integer&gt; &lt;/dict&gt;
 &lt;/dict&gt;
 &lt;/plist&gt;</screen>
+        <para>The <literal>Core</literal> resource limits set the core file limit to 0, because core files can hold keys and passwords. If you set <literal>coredump directory</literal>, set higher limits.</para>
         <para>Then tell <literal>launchd</literal> about this
         configuration:</para>
         <screen xml:space="preserve"># sudo launchctl load -w /Library/LaunchDaemons/de.pro-bono-publico.tac_plus.plist</screen>
@@ -873,6 +880,8 @@ ExecStart=/usr/local/sbin/tac_plus -f /usr/local/etc/tac_plus.cfg
 KillMode=process
 Restart=always
 ExecReload=/bin/kill -HUP $MAINPID
+LimitCORE=0
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_AUDIT_WRITE
 
 [Install]
 WantedBy=multi-user.target</screen>
@@ -880,6 +889,7 @@ WantedBy=multi-user.target</screen>
         enable and start the service:</para>
         <screen xml:space="preserve"># sudo systemctl enable tac_plus.service
 # sudo systemctl start tac_plus.service</screen>
+        <para><literal>LimitCORE=0</literal> stops the core files that the kernel writes to a file, because core files can hold keys and passwords. A <literal>kernel.core_pattern</literal> that sends cores to a program (for example systemd-coredump) has its own settings. If you set <literal>coredump directory</literal>, set <literal>LimitCORE=infinity</literal>. <literal>CapabilityBoundingSet=</literal> keeps only the capabilities that the daemon needs. The units in <literal>tac_plus/extra/</literal> and <literal>tac_plus-ng/extra/</literal> also have more options that limit the daemon, as comments. The section "Running with fewer privileges" of the <emphasis role="bold">tac_plus-ng</emphasis> manual tells how to use them.</para>
       </section>
     </section>
   </section>

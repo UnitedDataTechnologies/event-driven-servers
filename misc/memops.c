@@ -11,6 +11,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sysexits.h>
+#include <errno.h>
+#include <unistd.h>
+#include <sys/mman.h>
+
+#if !defined(MADV_DONTDUMP) && defined(MADV_NOCORE)
+#define MADV_DONTDUMP MADV_NOCORE	// FreeBSD, DragonFly
+#endif
+#ifndef MAP_CONCEAL		// OpenBSD
+#define MAP_CONCEAL 0
+#endif
 #include "misc/memops.h"
 #include "mavis/log.h"
 
@@ -40,33 +50,34 @@ int vsnprintf_buf(char **out, char *buf, size_t buf_len, const char *fmt, va_lis
     return len2;
 }
 
+// the one place that ends the process when the system has no memory
+static void __attribute__((noreturn)) alloc_failed(const char *what, char *file, int line)
+{
+    logerr("%s (%s:%d)", what, file, line);
+    exit(EX_OSERR);
+}
+
 char *XXstrdup(const char *s, char *file, int line)
 {
     char *a = strdup(s);
-    if (!a) {
-	logerr("strdup (%s:%d)", file, line);
-	exit(EX_OSERR);
-    }
+    if (!a)
+	alloc_failed("strdup", file, line);
     return a;
 }
 
 void *XXcalloc(size_t nmemb, size_t size, char *file, int line)
 {
     void *a = calloc(nmemb, size);
-    if (!a) {
-	logerr("calloc (%s:%d)", file, line);
-	exit(EX_OSERR);
-    }
+    if (!a)
+	alloc_failed("calloc", file, line);
     return a;
 }
 
 void *XXrealloc(void *ptr, size_t size, char *file, int line)
 {
     void *a = realloc(ptr, size);
-    if (!a) {
-	logerr("realloc (%s:%d)", file, line);
-	exit(EX_OSERR);
-    }
+    if (!a)
+	alloc_failed("realloc", file, line);
     return a;
 }
 
@@ -125,12 +136,15 @@ static __inline__ void mempool_destroy(rb_tree_t * pool)
 
 static __inline__ rb_tree_t *mempool_create(void)
 {
-    return RB_tree_new(pool_cmp, free);
+    rb_tree_t *pool = RB_tree_new(pool_cmp, free);
+    if (!pool)
+	alloc_failed("malloc", __FILE__, __LINE__);
+    return pool;
 }
 
 static __inline__ void *mempool_realloc(rb_tree_t * pool, void *p, size_t len)
 {
-    return mempool_attach(pool, realloc(mempool_detach(pool, p), len));
+    return mempool_attach(pool, Xrealloc(mempool_detach(pool, p), len));
 }
 
 ////
@@ -148,7 +162,7 @@ static void *memlist_attach(memlist_t *, void *);
 
 static __inline__ memlist_t *memlist_create(void)
 {
-    return calloc(1, sizeof(memlist_t));
+    return Xcalloc(1, sizeof(memlist_t));
 }
 
 static __inline__ void memlist_add(memlist_t * list, void *p)
@@ -167,12 +181,12 @@ static __inline__ void *memlist_realloc(memlist_t * list, void *p, size_t size)
     if (list && p) {
 	u_int i = 0;
 	for (; i < list->arr_count && list->arr[i] != p; i++);
-	p = realloc(p, size);
+	p = Xrealloc(p, size);
 	if (i < list->arr_count)
 	    list->arr[i] = p;
 	return p;
     }
-    p = calloc(1, size ? size : 1);
+    p = Xcalloc(1, size ? size : 1);
     memlist_attach(list, p);
     return p;
 }
@@ -241,7 +255,7 @@ struct mem {
 mem_t *mem_create(enum mem_type type)
 {
     if (type) {
-	mem_t *m = calloc(1, sizeof(struct mem));
+	mem_t *m = Xcalloc(1, sizeof(struct mem));
 	m->type = type;
 	if (type == M_LIST)
 	    m->u.list = memlist_create();
@@ -254,7 +268,7 @@ mem_t *mem_create(enum mem_type type)
 
 void *mem_alloc(mem_t * m, size_t size)
 {
-    char *p = calloc(1, size);
+    char *p = Xcalloc(1, size);
     if (m) {
 	if (m->type == M_LIST)
 	    memlist_attach(m->u.list, p);
@@ -299,7 +313,7 @@ void *(mem_free)(mem_t * m, void *ptr)
 
 char *mem_strdup(mem_t * m, char *s)
 {
-    char *p = strdup(s);
+    char *p = Xstrdup(s);
     mem_attach(m, p);
     return p;
 }
@@ -310,7 +324,8 @@ char *mem_strndup(mem_t * m, u_char * s, size_t len)
      * Add space for a null terminator if needed. Also, no telling
      * what various mallocs will do when asked for a length of zero.
      */
-    char *p = calloc(1, len + 1);
+    size_t n = len + 1;
+    char *p = Xcalloc(1, n);
     memcpy(p, s, len);
     mem_attach(m, p);
     return p;
@@ -324,14 +339,14 @@ void *mem_realloc(mem_t * m, void *p, size_t len)
 	if (m->type == M_POOL)
 	    return mempool_realloc(m->u.pool, p, len);
     }
-    return realloc(p, len);
+    return Xrealloc(p, len);
 }
 
 void *mem_copy(mem_t * m, void *p, size_t len)
 {
-    void *b = malloc(len + 1);
+    size_t n = len + 1;
+    char *b = Xcalloc(1, n);
     memcpy(b, p, len);
-    ((char *) b)[len] = 0;
     mem_attach(m, b);
     return b;
 }
@@ -340,11 +355,56 @@ void mem_add_free(mem_t * m, void (*freefun)(void *), void *p)
 {
     if (m) {
 	if (!(m->arr_count % 16))
-	    m->arr = realloc(m->arr, sizeof(struct mem_free_s) * (m->arr_count + 16));
+	    m->arr = Xrealloc(m->arr, sizeof(struct mem_free_s) * (m->arr_count + 16));
 	m->arr[m->arr_count].f = freefun;
 	m->arr[m->arr_count].p = p;
 	m->arr_count++;
     }
+}
+
+struct wipe_span {
+    void *p;
+    size_t len;
+};
+
+static void wipe_span(void *p)
+{
+    struct wipe_span *w = p;
+    memwipe(w->p, w->len);
+}
+
+void mem_add_wipe(mem_t * m, void *p, size_t len)
+{
+    if (!m)
+	return;
+    struct wipe_span *w = mem_alloc(m, sizeof(struct wipe_span));
+    w->p = p;
+    w->len = len;
+    mem_add_free(m, wipe_span, w);
+}
+
+// pages that core dumps leave out (Linux, FreeBSD, DragonFly, OpenBSD), for data that the process keeps until it ends: never freed
+void *mem_alloc_nodump(size_t len)
+{
+    static u_char *next, *end;
+    len = (len + 15) & ~(size_t) 15;
+    if (!next || (size_t) (end - next) < len) {
+	size_t chunk = 16 * (size_t) sysconf(_SC_PAGESIZE);
+	size_t n = (len + chunk - 1) / chunk * chunk;
+	next = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_CONCEAL, -1, 0);
+	if (next == MAP_FAILED)
+	    alloc_failed("mmap", __FILE__, __LINE__);
+#ifdef MADV_DONTDUMP
+	if (madvise(next, n, MADV_DONTDUMP)) {
+	    logerr("madvise (%s:%d)", __FILE__, __LINE__);
+	    exit(EX_OSERR);
+	}
+#endif
+	end = next + n;
+    }
+    void *p = next;
+    next += len;
+    return p;
 }
 
 void *mem_attach(mem_t * m, void *p)

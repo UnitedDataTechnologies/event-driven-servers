@@ -248,7 +248,8 @@ int mavis_recv(mavis_ctx *mcx, av_ctx **ac, void *app_ctx)
 static void av_free_value(av_ctx *ac, int av_attribute)
 {
     char *v = ac->arr[av_attribute];
-    if (v && (av_attribute == AV_A_PASSWORD || av_attribute == AV_A_PASSWORD_NEW || av_attribute == AV_A_DBPASSWORD))
+    if (v && (av_attribute == AV_A_PASSWORD || av_attribute == AV_A_PASSWORD_NEW || av_attribute == AV_A_DBPASSWORD
+	      || av_attribute == AV_A_TACPROFILE))
 	memwipe(v, strlen(v));
     Xfree(&ac->arr[av_attribute]);
 }
@@ -813,7 +814,8 @@ static int private_check(char *module, char *dir, char *name, struct stat *st, i
 #endif
 
 // a descriptor of name below at after private_check(); O_DIRECTORY in flags for a directory, O_CREAT makes a missing one
-// (a file with mode 0600); without O_CREAT a missing name gives -1 without a message
+// (a file with mode 0600); without O_CREAT a missing name gives -1 without a message; -1 after the message of the check,
+// -2 after the message of an error
 static int private_openat(char *module, char *dir, int at, char *name, int flags, char **msg)
 {
     struct stat st;
@@ -826,17 +828,25 @@ static int private_openat(char *module, char *dir, int at, char *name, int flags
 	int e = errno;
 	if (e == ENOENT && !(flags & O_CREAT))
 	    return -1;
-	// the message of the check, for example for a symbolic link
-	if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW) || !private_check(module, dir, name, &st, directory, msg))
-	    private_msg(msg, e, "module %s: can't use %s %s%s%s", module, directory ? "directory" : "file", dir ? dir : "", dir ? "/" : "", name);
+	if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW)) {
+	    // missing, also if the open failed for another cause (for example EMFILE)
+	    if (errno == ENOENT && !(flags & O_CREAT))
+		return -1;
+	} else if (private_check(module, dir, name, &st, directory, msg))
+	    return -1;		// the message of the check, for example for a symbolic link
+	private_msg(msg, e, "module %s: can't use %s %s%s%s", module, directory ? "directory" : "file", dir ? dir : "", dir ? "/" : "", name);
+	return -2;
+    }
+    if (fstat(fd, &st)) {
+	private_msg(msg, errno, "module %s: can't use %s %s%s%s", module, directory ? "directory" : "file", dir ? dir : "", dir ? "/" : "", name);
+	close(fd);
+	return -2;
+    }
+    if (private_check(module, dir, name, &st, directory, msg)) {
+	close(fd);
 	return -1;
     }
-    if (fstat(fd, &st))
-	private_msg(msg, errno, "module %s: can't use %s %s%s%s", module, directory ? "directory" : "file", dir ? dir : "", dir ? "/" : "", name);
-    else if (!private_check(module, dir, name, &st, directory, msg))
-	return fd;
-    close(fd);
-    return -1;
+    return fd;
 }
 
 int mavis_private_dir(char *module, char *path, char **msg)
@@ -858,9 +868,10 @@ int mavis_private_subdir(char *module, char *dir, int at, char *path, int create
     struct stat st;
     if (fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW)
 	&& (errno != ENOENT || !create || (mkdirat(at, name, 0700) && errno != EEXIST) || fstatat(at, name, &st, AT_SYMLINK_NOFOLLOW))) {
-	if (errno != ENOENT || create)
-	    private_msg(msg, errno, "module %s: can't use directory %s/%s", module, dir, name);
-	return -1;
+	if (errno == ENOENT && !create)
+	    return -1;
+	private_msg(msg, errno, "module %s: can't use directory %s/%s", module, dir, name);
+	return -2;
     }
     return private_check(module, dir, name, &st, 1, msg);
 }
@@ -868,7 +879,8 @@ int mavis_private_subdir(char *module, char *dir, int at, char *path, int create
 int mavis_private_file(char *module, char *dir, int at, char *path, char **msg)
 {
     // no other user can change the checked subdirectory: at is private
-    return mavis_private_subdir(module, dir, at, path, 0, msg) ? -1 : private_openat(module, dir, at, path, O_RDONLY, msg);
+    int res = mavis_private_subdir(module, dir, at, path, 0, msg);
+    return res ? res : private_openat(module, dir, at, path, O_RDONLY, msg);
 }
 
 // "<path>-<32 random hex digits>" (an empty path: without "<path>-") below at, made with O_EXCL: no other process has the name

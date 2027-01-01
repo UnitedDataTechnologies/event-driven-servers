@@ -779,7 +779,7 @@ struct tac_session {
 	BISTATE(challenge_not_required);
 	BISTATE(passwd_oneshot);
 	BISTATE(flag_mavis_mfa);
-	BISTATE(mavis_unsent);	/* mavis_send() did not send a request: an unknown user is not known to be absent */
+	BISTATE(mavis_noanswer);	/* a user lookup got no answer (not sent, or timed out): an unknown user is not known to be absent */
 	BISTATE(mavis_pending);
 	BISTATE(revmap_pending);
 	BISTATE(revmap_timedout);
@@ -914,6 +914,7 @@ struct context {
 	BISTATE(single_connection_did_warn);
 	BISTATE(dying);
 	BISTATE(ended);		/* cleanup() ran: no event source reaches it, only the memory is left */
+	BISTATE(close_when_idle);	/* may-close: tac_write() checks again after the replies */
 	BISTATE(udp_drain);	/* end_plain_udp_contexts(): ends after its replies (reads stopped) or its EAP hold (reads only EAP continuations) */
 	BISTATE(key_fixed);
 	BISTATE(revmap_pending);

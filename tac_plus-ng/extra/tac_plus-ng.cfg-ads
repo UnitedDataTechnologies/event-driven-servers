@@ -1,6 +1,6 @@
 #!/usr/local/sbin/tac_plus-ng
 id = spawnd {
-	listen = { port = 49 }
+	listen = { port = 49 aaa.protocol = tacacs.tcp }
 	spawn = {
 		instances min = 1
 		instances max = 10

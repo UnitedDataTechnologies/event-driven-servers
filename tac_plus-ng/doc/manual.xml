@@ -202,6 +202,7 @@
           terminate when idle.</para>
         </listitem>
       </itemizedlist>
+      <para>With the <emphasis role="bold">spawnd</emphasis> option <literal>single process = yes</literal>, one process does the work of the master and of the child process. At <literal>SIGTERM</literal> or <literal>SIGHUP</literal>, this process closes its listeners and accepts no new connections. It continues to serve the existing connections and terminates when idle. It does not read the configuration file again. The process checks for signals at each <literal>cleanup interval</literal> (default: 2 seconds).</para>
       <para>A RADIUS/UDP client without DTLS has no connection. A child process that gets no new connections from the master (after a <literal>SIGHUP</literal>, or at the <literal>retire timeout</literal>) stops reading the requests of these clients at once. A client with an unexpired EAP session is an exception: the old child process reads the EAP messages that continue its conversations until the EAP hold ends, and it drops all other requests of that client (see the EAP section). The old child process sends the replies to the requests that it already works on, and then stops serving the client. A request that the old child process did not read gets no reply, and the client sends it again. When the old child process stops serving the client, the next request goes to a new child process, with the current configuration.</para>
       <para>Sending <literal>SIGUSR1</literal> to the master process will
       cause it to abandon existing child processes (these will continue to
@@ -218,16 +219,56 @@
         groupid = tacacs
     }
 }</screen>
-      <para><emphasis role="bold">spawnd</emphasis> then changes the user and the group of each worker, and removes the supplementary groups. If a change fails, the worker logs an error and ends before it starts. If this occurs before a worker has read the configuration, <emphasis role="bold">spawnd</emphasis> also ends. If <emphasis role="bold">spawnd</emphasis> does not run as root, and the first change fails because it has no permission or because its user namespace does not map the id (<literal>EPERM</literal> or <literal>EINVAL</literal>), the workers start with the user, the group and the supplementary groups of <emphasis role="bold">spawnd</emphasis>. The <emphasis role="bold">spawnd</emphasis> documentation has the details. A worker reads the configuration file, writes the log files and starts the MAVIS back-ends as that user. Thus that user must be able to read the configuration file and the files that it includes, and to write to the log directories. The configuration file holds keys and passwords: give it the owner root, the group of the workers and mode 0640. The master process also reads the file. Without <literal>CAP_DAC_OVERRIDE</literal> (see the systemd example below), it cannot read a file that only the user of the workers can read. After a start, make sure that the workers run with that user and group and without supplementary groups (for example with <literal>ps -o user,group,supgrp</literal>).</para>
+      <para><emphasis role="bold">spawnd</emphasis> then changes the user and the group of each worker, and removes the supplementary groups. If a change fails, the worker logs an error and ends before it starts. If this occurs before a worker has read the configuration, <emphasis role="bold">spawnd</emphasis> also ends. If <emphasis role="bold">spawnd</emphasis> does not run as root, and the first change fails because it has no permission or because its user namespace does not map the id (<literal>EPERM</literal> or <literal>EINVAL</literal>), the workers start with the user, the group and the supplementary groups of <emphasis role="bold">spawnd</emphasis>. The <emphasis role="bold">spawnd</emphasis> documentation has the details. A worker reads the configuration file, writes the log files and starts the MAVIS back-ends as that user. Thus that user must be able to read the configuration file, the files that it includes, the TLS files of the realms (<literal>tls cert-file</literal>, <literal>tls key-file</literal>, <literal>tls cert-chain</literal> and <literal>tls ca-file</literal>) and the files of the <literal>eap</literal> blocks (<literal>cert-file</literal>, <literal>key-file</literal> and <literal>ca-file</literal>). If that user cannot read them, the realm has no certificate TLS and an EAP-TLS worker ends. A <literal>-P</literal> check as root does not find this error. With <literal>tls crl-dir</literal>, that user must be able to search the directory and its subdirectories. That user must also be able to write to the log directories. The configuration file holds keys and passwords: give it the owner root, the group of the workers and mode 0640. The master process also reads the file. Without <literal>CAP_DAC_OVERRIDE</literal> (see the systemd example below), it cannot read a file that only the user of the workers can read. After a start, make sure that the workers run with that user and group and without supplementary groups (for example with <literal>ps -o user,group,supgrp</literal>).</para>
       <para>Some functions need more privileges in the worker: <literal>source spoofing</literal> of syslog packets needs root privileges or <literal>CAP_NET_RAW</literal>, and a PAM back-end that checks local passwords can need root privileges.</para>
       <para>Bind each listener to the address of the management network (<literal>address</literal> in <literal>listen</literal>), and set <literal>aaa.protocol</literal> for each listener (see "RADIUS"). Without <literal>address</literal>, a listener takes connections on all addresses of the host.</para>
-      <para>With systemd, more options of the unit limit the master process. An example, to add to the <literal>[Service]</literal> section of the unit:</para>
-      <screen xml:space="preserve">CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID
+      <para>The systemd units in <literal>tac_plus-ng/extra/</literal> and <literal>tac_plus/extra/</literal> start the daemon as root, but limit its capabilities with <literal>CapabilityBoundingSet=</literal>. The master process, the workers and the programs that they start can have only these capabilities. A worker with <literal>userid</literal> has none of them: the kernel clears the capabilities when the worker changes its user ID. Thus a function of a worker that needs a capability (for example <literal>source spoofing</literal>) needs a worker that runs as root.</para>
+      <itemizedlist>
+        <listitem>
+          <para><literal>CAP_NET_BIND_SERVICE</literal>: listeners on ports below 1024.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_SETUID</literal> and <literal>CAP_SETGID</literal>: <literal>userid</literal> and <literal>groupid</literal> in the <literal>spawn</literal> section and in MAVIS modules.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_NET_RAW</literal>: <literal>source spoofing</literal> of syslog packets, and on Linux before version 5.7 also listeners with <literal>vrf</literal> and <literal>dns servers vrf</literal>.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_DAC_OVERRIDE</literal>: files with a mode that does not let root read or write them. Examples are a configuration file that only the worker user can read, and <literal>/etc/shadow</literal> with mode 0000 for a PAM back-end.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_CHOWN</literal>: a password change with <literal>pam_unix</literal>, which gives the new <literal>/etc/shadow</literal> the group of the old file.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_AUDIT_WRITE</literal>: the audit records of PAM. Without it, PAM logins work, but the kernel audit log gets no records of them.</para>
+        </listitem>
+      </itemizedlist>
+      <para>Some functions need more capabilities:</para>
+      <itemizedlist>
+        <listitem>
+          <para><literal>CAP_FOWNER</literal>: a PID file that another user than root owns. Without it, the master process cannot change the mode of the file, and it removes the file.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_KILL</literal>: a MAVIS module of the type <literal>external</literal> with <literal>userid</literal>, in a worker that runs as root. Without it, the worker cannot stop the back-end processes.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_SYS_ADMIN</literal>: a log pipe that runs <literal>ip netns exec</literal>, for example the one in <literal>tac_plus-ng/extra/tacspooflog-ng.README</literal>.</para>
+        </listitem>
+        <listitem>
+          <para><literal>CAP_SYS_PTRACE</literal>: the debugger backtrace that the daemon starts after a crash. This backtrace is on by default. It needs <literal>CAP_SYS_PTRACE</literal> if the daemon is not dumpable (without <literal>coredump directory</literal>) or if <literal>kernel.yama.ptrace_scope</literal> is 1 or 2. The capability has an effect only in a process that runs as root (not in a worker with <literal>userid</literal>). With <literal>kernel.yama.ptrace_scope</literal> 3, the backtrace never works.</para>
+        </listitem>
+      </itemizedlist>
+      <para>To add a capability, add a <literal>CapabilityBoundingSet=</literal> line with it, for example in a drop-in file (<literal>systemctl edit tac_plus-ng.service</literal>). A PAM back-end that checks local passwords (<literal>pam_unix</literal>) works when the workers run as root, because <literal>CAP_DAC_OVERRIDE</literal> lets them read <literal>/etc/shadow</literal>. With <literal>userid</literal>, <literal>pam_unix</literal> uses its helper program <literal>unix_chkpwd</literal>, which checks only the password of the user that starts it. Thus the logins of all other users fail.</para>
+      <para>The init scripts in <literal>tac_plus-ng/extra/</literal> and <literal>tac_plus/extra/</literal> start the daemon with <literal>setpriv --bounding-set</literal> and the same capabilities, if they run as root and the <literal>setpriv</literal> program of util-linux is available. The variable <literal>CAPS</literal> sets the capabilities (see the <literal>spawnd</literal> documentation). The <literal>setpriv</literal> program of BusyBox cannot do this: then the script starts the daemon without this limit.</para>
+      <para>To start the daemon without root, use the lines <literal>User=</literal>, <literal>Group=</literal> and <literal>AmbientCapabilities=CAP_NET_BIND_SERVICE</literal> of the systemd unit (they are comments). For <literal>source spoofing</literal>, or for <literal>vrf</literal> on Linux before version 5.7, also add <literal>CAP_NET_RAW</literal> to <literal>AmbientCapabilities=</literal>. The ambient capabilities also go to the workers, to the MAVIS back-ends and to the other programs that the daemon starts. The user must be able to read the configuration file and the other files that the workers read (see the start of this section), and to write to the log directories. <literal>spawnd</literal> cannot change the user of the workers: remove <literal>userid</literal> and <literal>groupid</literal> from the <literal>spawn</literal> section, because a change that fails can stop <literal>spawnd</literal>. A PAM back-end that checks local passwords does not work, because <literal>unix_chkpwd</literal> checks only the password of that user. On macOS, <literal>launchd</literal> has no capability sets: use the keys <literal>UserName</literal> and <literal>GroupName</literal> for a start without root, and a PID file in a directory that this user can write to.</para>
+      <para>More options of the systemd unit limit the daemon. The shipped units have them as comments, because they depend on the site. An example, with the lines of the shipped unit:</para>
+      <screen xml:space="preserve">CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_NET_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_AUDIT_WRITE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/log/tac_plus-ng /run
 LimitCORE=0</screen>
-      <para>Adapt this example to the site. <literal>CapabilityBoundingSet=</literal> keeps only the capabilities that the master process needs for the ports and for <literal>userid</literal> and <literal>groupid</literal>. A listener with <literal>vrf</literal> can also need <literal>CAP_NET_RAW</literal>. With <literal>NoNewPrivileges=</literal>, set-user-ID and set-group-ID programs run without their extra privileges. For example, <literal>sudo</literal> in a log pipe and the password helper of <literal>pam_unix</literal> do not work. <literal>ProtectSystem=strict</literal> makes the file system read-only for the daemon: <literal>ReadWritePaths=</literal> must name the log directories, the directory of the PID file and the other directories that the daemon writes to. Make these directories before the start, and give the worker user write access to the log directories. <literal>LimitCORE=0</literal> stops the core files that the kernel writes to a file. Core files can hold keys and passwords. A <literal>kernel.core_pattern</literal> that sends cores to a program (for example systemd-coredump) has its own settings. Do not use it together with <literal>coredump directory</literal>. The limit also applies to the MAVIS back-ends and to the other programs that the daemon starts. Without <literal>coredump directory</literal>, the daemon processes are not dumpable (see "Process-specific options"), but the programs that they start are. To limit debugger access to all processes, set <literal>kernel.yama.ptrace_scope</literal> to 1 or more. The kernel can write memory pages of the daemon to swap space: encrypt the swap space or turn it off.</para>
+      <para>Adapt this example to the site. With <literal>NoNewPrivileges=</literal>, set-user-ID and set-group-ID programs run without their extra rights. For example, <literal>sudo</literal> in a log pipe and the password helper of <literal>pam_unix</literal> do not work. <literal>ProtectSystem=strict</literal> makes the file system read-only for the daemon: <literal>ReadWritePaths=</literal> must name the log directories, the directory of the PID file and the other directories that the daemon writes to. Make these directories before the start, and give the worker user write access to the log directories. <literal>LimitCORE=0</literal> stops the core files that the kernel writes to a file. Core files can hold keys and passwords. A <literal>kernel.core_pattern</literal> that sends cores to a program (for example systemd-coredump) has its own settings. Do not use it together with <literal>coredump directory</literal>. The limit also applies to the MAVIS back-ends and to the other programs that the daemon starts. Without <literal>coredump directory</literal>, the daemon processes are not dumpable (see "Process-specific options"). The C back-ends and the Python back-ends of MAVIS are not dumpable either. The Perl back-ends and the other programs that the daemon starts are dumpable. To limit debugger access to all processes, set <literal>kernel.yama.ptrace_scope</literal> to 1 or more. The kernel can write memory pages of the daemon to swap space: encrypt the swap space or turn it off.</para>
+      <para>The service files in <literal>tac_plus-ng/extra/</literal> set the core file limit to 0: <literal>LimitCORE=0</literal> in the systemd unit, <literal>ulimit -c</literal> with the variable <literal>CORELIMIT</literal> in the init script and the <literal>Core</literal> resource limits in the launchd file. If you set <literal>coredump directory</literal>, change the limit in the service file (see "Process-specific options").</para>
     </section>
     <section>
       <title>Event mechanism selection</title>
@@ -689,7 +730,8 @@ device router.example.com {
               <para>Dump cores to <emphasis>directory</emphasis>. You really
               shouldn't need this.</para>
               <para>The daemon does not change the core file size limit (<literal>RLIMIT_CORE</literal>). The kernel writes a core file to the directory only if the soft limit of the worker process is above 0. Set the limit before the start of the daemon, for example with <literal>ulimit -c unlimited</literal> in the start script or with <literal>LimitCORE=infinity</literal> in a systemd unit. The kernel settings for core files also apply (for example <literal>kernel.core_pattern</literal> on Linux).</para>
-              <para>The memory of the daemon processes holds passwords and keys. On Linux, without <literal>coredump directory</literal>, the master process (<emphasis role="bold">spawnd</emphasis>), the workers and a daemon in single process mode clear their dumpable flag (<literal>prctl(PR_SET_DUMPABLE)</literal>) after they read the configuration. Then the kernel writes no core file for them, and other processes of the same user cannot read their memory (for example <literal>/proc/</literal><emphasis>pid</emphasis><literal>/mem</literal>) or attach a debugger. Only a process with <literal>CAP_SYS_PTRACE</literal> can do this. Thus the debugger backtrace that the daemon starts after a crash also needs <literal>CAP_SYS_PTRACE</literal>. With <literal>coredump directory</literal>, the processes keep the dumpable flag that the kernel set. <emphasis role="bold">spawnd</emphasis> reads the option from its own section, the workers from the <literal>id = tac_plus-ng</literal> section. Put the option at the top level of the configuration file, before the <literal>id</literal> sections, to set it for all processes. A program that the daemon starts with <literal>exec</literal> (a MAVIS back-end, a log command) gets the flag from the kernel again: it is dumpable. On other systems, the daemon does not change the flag.</para>
+              <para>Without <literal>coredump directory</literal>, the MAVIS modules <literal>external</literal> and <literal>external-mt</literal> start each back-end with a core file size limit of 0, for the soft limit and for the hard limit. With <literal>coredump directory</literal>, a back-end gets the limits of the worker.</para>
+              <para>The memory of the daemon processes holds passwords and keys. On Linux, without <literal>coredump directory</literal>, the master process (<emphasis role="bold">spawnd</emphasis>), the workers and a daemon in single process mode clear their dumpable flag (<literal>prctl(PR_SET_DUMPABLE)</literal>) after they read the configuration. Then the kernel writes no core file for them, and other processes of the same user cannot read their memory (for example <literal>/proc/</literal><emphasis>pid</emphasis><literal>/mem</literal>) or attach a debugger. Only a process with <literal>CAP_SYS_PTRACE</literal> can do this. Thus the debugger backtrace that the daemon starts after a crash also needs <literal>CAP_SYS_PTRACE</literal>. With <literal>coredump directory</literal>, the processes keep the dumpable flag that the kernel set. <emphasis role="bold">spawnd</emphasis> reads the option from its own section, the workers from the <literal>id = tac_plus-ng</literal> section. Put the option at the top level of the configuration file, before the <literal>id</literal> sections, to set it for all processes. A program that the daemon starts with <literal>exec</literal> (a MAVIS back-end, a log command) gets the flag from the kernel again: it is dumpable. Thus the <literal>external</literal> and <literal>external-mt</literal> modules start each back-end with the environment variable <literal>MAVIS_NODUMP=1</literal> when <literal>coredump directory</literal> is not set. With this variable, the C back-ends (<literal>ldapmavis-mt</literal>, <literal>pammavis</literal>, <literal>pammavis-mt</literal>, <literal>radmavis</literal>, <literal>radmavis-mt</literal>) and the Python back-ends (<literal>mavis.py</literal>) clear the flag at their start. The Perl back-ends and a log command keep the flag. On other systems, the daemon and the back-ends do not change the flag.</para>
             </listitem>
           </itemizedlist>
         </section>
@@ -2274,6 +2316,8 @@ enable user acl = custom_enable_acl</screen>
                 user object is valid for the current TACACS+ session only.
                 This also applies to a negative value and to the default realm.
                 Default is <literal>120</literal> seconds.
+                For each module chain, the cache keeps one answer for a user for all devices of the realm.
+                For a back-end whose answer depends on the device, see the section <emphasis>Realm Inheritance</emphasis>.
                 By default, the daemon does not keep the password of a user from a back-end that sends
                 <literal>PASSWORD_ONESHOT</literal>: each password login of that user goes to the back-end.
                 In the cache period, an empty password at an ASCII login then does not start the password change
@@ -2518,7 +2562,7 @@ mavis user filter = __internal__username_acl__ </screen>
               <literal>tls crl-dir =</literal>
               <emphasis>directory</emphasis>
             </para>
-            <para>Turns on a revocation check of client certificates. The daemon does not read CRL files. It looks for a file with the name <emphasis>directory</emphasis><literal>/</literal><emphasis>aki</emphasis><literal>/</literal><emphasis>serial</emphasis>. <emphasis>aki</emphasis> is the authority key identifier of the certificate, <emphasis>serial</emphasis> is its serial number, both in lower-case hex digits. For a certificate without an authority key identifier, <emphasis>aki</emphasis> is the MD5 hash of the issuer name. If the file exists, the daemon refuses the connection and logs <literal>peer cert revoked</literal>. The worker processes must have search access to the directories. The daemon also does this check for each CA certificate that the client sends with its certificate (<literal>ca cert revoked</literal>), but not for the CAs from <literal>tls ca-file</literal>.</para>
+            <para>Turns on a revocation check of client certificates. The daemon does not read CRL files. It looks for a file with the name <emphasis>directory</emphasis><literal>/</literal><emphasis>aki</emphasis><literal>/</literal><emphasis>serial</emphasis>. <emphasis>aki</emphasis> is the authority key identifier of the certificate, <emphasis>serial</emphasis> is its serial number, both in lower-case hex digits. For a certificate without an authority key identifier, <emphasis>aki</emphasis> is the MD5 hash of the issuer name. If the issuer name of such a certificate is empty, or the daemon cannot print it, the daemon refuses the connection and logs <literal>cert issuer name not printable</literal>. If the file exists, the daemon refuses the connection and logs <literal>peer cert revoked</literal>. The worker processes must have search access to the directories. An error other than a missing file refuses the certificate: the daemon logs the error and <literal>crl-dir lookup failed</literal>. The daemon also does this check for each CA certificate that the client sends with its certificate (<literal>ca cert revoked</literal>), but not for the CAs from <literal>tls ca-file</literal>.</para>
             <para><literal>mavis_tacplus-ng_crl.pl --update --basedir=</literal><emphasis>directory</emphasis> <emphasis>crl-url</emphasis> gets a CRL (DER format) and makes these files. Run it regularly, for example from cron. The module needs the directory, also without <literal>--update</literal>: give <literal>--basedir</literal> or the environment variable <literal>BASEDIR</literal>. If both are set, <literal>--basedir</literal> applies. Only the user of the update must have write access to this directory. The update makes each file only if it does not exist, and it does not follow a link. A link in the place of a file or of an <emphasis>aki</emphasis> directory stops the update with an error. It makes only the directories of the authority key identifiers in the CRL, not the MD5 directories. It does not remove the files of an older CRL. With <literal>--ca=</literal><emphasis>ca-certificate</emphasis> (PEM format), the update stops with an error unless <literal>openssl</literal> verifies the CRL. For this check, <literal>openssl</literal> uses this CA certificate and also its default CA certificates (for example the CA certificates of the system). The update also stops with an error if the CRL has no authority key identifier, or if that extension has no key identifier. It also stops if the module cannot make a directory or a file. Make sure that the update made the files.</para>
             <para>The check applies only with <literal>tls.peer.cert.validation</literal> <literal>cert</literal> or <literal>any</literal> (the default). A child realm without its own <literal>tls crl-dir</literal> uses the directory of its parent realm.</para>
           </listitem>
@@ -2800,6 +2844,32 @@ backend backendtacplus
         A password change does not remove these answers. A <literal>mavis cache timeout</literal> does not apply to them,
         but the <literal>user cache timeout</literal> of the module does (default: 120 seconds).
         Do not put a password into the profile of an INFO or AUTH answer.</para>
+      <para>The key of a cached MAVIS user is the user name and the module chain. The key does not include the device.
+        A new <literal>INFO</literal> or <literal>AUTH</literal> answer for the user that the daemon caches, for example the answer of a login on another device,
+        replaces the cached entry.
+        With <literal>mavis authcache</literal>, a login that the cache answers sends no <literal>AUTH</literal> query:
+        the login then also gets the cached answer.
+        Some back-ends give an answer that depends on the device: they read the device address (<literal>SERVERIP</literal>) of the query.
+        Examples are <literal>mavis_tacplus_radius.pl</literal> with the <literal>Authen::Radius</literal> Perl module and a RADIUS server
+        that has a policy for each NAS (the script then sends an IPv4 device address as <literal>NAS-IP-Address</literal>),
+        and a script back-end that reads the device address.
+        For such a back-end, set <literal>mavis cache timeout = 0</literal> in all realms that use the back-end, also in a child realm
+        that sets its own <literal>mavis cache timeout</literal>.
+        Else, in the cache period, a device can get the answer that another device got at the last login of the user, for example another profile.
+        To keep a cache for such a back-end, use the <literal>tacinfo_cache</literal> module with its default <literal>hash</literal>.
+        Do this only if all requests with the same hash need the same answer, and if the kept answer is sufficient for each later authorization.
+        The module answers an authorization from the kept user attributes. It does not keep the command (<literal>ARGS</literal>),
+        <literal>VERDICT</literal> or <literal>RARGS</literal>, and the default hash does not include the <literal>CUSTOM</literal> attributes.
+        This hash includes the device address, thus the module keeps an answer for each device.
+        The default hash also includes the client address (<literal>IPADDR</literal>) and the certificate data.
+        The daemon sends <literal>IPADDR</literal> only if it accepts the client address of the request as valid. It sends the text that the device sent.
+        If <literal>IPADDR</literal> in the authorization is different from the login (another text, or no <literal>IPADDR</literal>), the hash is different.
+        If the module has no file for this hash, or only an expired file, the INFO query goes to the back-end. A RADIUS back-end cannot answer it.
+        If the module has a file for this hash from an earlier login that is not expired, it gives the answer of that login.
+        If the client address and the certificate do not change the answer, <literal>hash = USER,REALM,SERVERIP</literal>
+        keeps one answer for each device.
+        <literal>radmavis</literal> and <literal>radmavis-mt</literal> do not send the device address to the RADIUS server,
+        and the LDAP back-ends do not read the device address or the client address: their answer does not depend on the device.</para>
     </section>
     <section>
       <title>Railroad Diagrams</title>
@@ -3100,6 +3170,7 @@ tacacs-server host 192.168.0.1 single-connection key your key here</screen>
             <para><literal>error</literal> rejects the enable attempt with a TACACS+ error status. This will likely instruct your device to fall back to its local enable password.</para>
             <para>Enable passwords specified at device level have a lower
                 precedence as those defined at user or profile level.</para>
+            <para>If the enable request has a user name and the user stays unknown after a MAVIS user lookup without an answer (the module cannot send the request, or the request times out), the enable password of the device does not apply, and the enable attempt fails. This is also true with <literal>authentication fallback = permit</literal>. If the MAVIS user lookup gets an <literal>ERR</literal> answer and the user stays unknown, the enable attempt gets a TACACS+ error status. With <literal>authentication fallback = permit</literal>, the enable password of the device decides instead. These rules do not apply to an enable request without a user name, or with a user name that <literal>enable user acl</literal> permits (for example <literal>$enab15$</literal>).</para>
             <note>
               <title>Password Hashes</title>
               <para>You can use the <literal>openssl passwd</literal>
@@ -3212,6 +3283,7 @@ user ... {
           <listitem>
             <para><literal>mavis backend = </literal>(<literal>yes</literal>|<literal>no</literal>)</para>
             <para>Setting this to <literal>yes</literal> will enables MAVIS host lookups. Defaults to <literal>no</literal>, and it's not inherited from parent hosts.</para>
+            <para>If the realm of the device, or a parent realm, has a MAVIS module, only an <literal>ACK</literal> answer permits the connection. If a host lookup gets no answer (the module cannot send the request, or the request times out), the daemon refuses the connection. A TLS connection can have a second host lookup, with the client certificate. That lookup also needs an <literal>ACK</literal>: the answer to the first lookup does not apply.</para>
           </listitem>
         </itemizedlist>
       </section>
@@ -3231,6 +3303,7 @@ user ... {
                 daemon to succeed (e.g. when logging in locally while the
                 daemon is down or while initially configuring TACACS+ support
                 and messing up). You can also assign a profile to these users. This also enables the feature.</para>
+            <para>If the MAVIS user lookup gets no answer (the module cannot send the request, or the request times out) and the user stays unknown, authorization fails. A user in the MAVIS cache needs no lookup.</para>
             <para>This configuration will be accepted at realm level, too.</para>
           </listitem>
         </itemizedlist>
@@ -3816,13 +3889,13 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
               </row>
               <row>
                 <entry>
-                  <literal>aaa.protocol.allowed</literal>
+                  <literal>aaa.protocol</literal>
                 </entry>
                 <entry>
-                  <literal>== !=</literal>
+                  <literal>== != =~ !~</literal>
                 </entry>
-                <entry>one (or more, comma-separated) of <literal>radius</literal> (covers all RADIUS transports), <literal>radius.udp</literal>, <literal>radius.tcp</literal>, <literal>radius.dtls</literal>, <literal>radius.tls</literal>, <literal>tacacs</literal> (covers all TACACS+ transports), <literal>tacacs.tcp</literal>, <literal>tacacs.tls</literal></entry>
-                <entry/>
+                <entry>One of <literal>radius</literal> (covers all RADIUS transports), <literal>radius.udp</literal>, <literal>radius.tcp</literal>, <literal>radius.dtls</literal>, <literal>radius.tls</literal>, <literal>tacacs</literal> (covers all TACACS+ transports), <literal>tacacs.tcp</literal>, <literal>tacacs.tls</literal>, or REGEX</entry>
+                <entry>A REGEX compares with the protocol name of the request, for example <literal>tacacs.tcp</literal>.</entry>
               </row>
               <row>
                 <entry>
@@ -3864,7 +3937,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>== != =~ !~</literal>
                 </entry>
                 <entry>String or REGEX</entry>
-                <entry>login, enable, ppp</entry>
+                <entry>none, line, enable, local, tacacs+, ...</entry>
               </row>
               <row>
                 <entry>
@@ -3874,7 +3947,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>== != =~ !~</literal>
                 </entry>
                 <entry>String or REGEX</entry>
-                <entry>none, line, enable, local, tacacs+</entry>
+                <entry>login, enable, ppp, ...</entry>
               </row>
               <row>
                 <entry>
@@ -3893,8 +3966,8 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>Net object name or IP address or string.</entry>
-                <entry>Net incl. parents</entry>
+                <entry>Net object name, IP address or prefix, text, or REGEX</entry>
+                <entry>Net incl. parents. The net must come before the condition in the configuration. A value that is not a known net and not an address is text: the condition compares it with the client address text, as <literal>client.address</literal> does. A REGEX also compares with the client address text.</entry>
               </row>
               <row>
                 <entry>
@@ -3904,8 +3977,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>== !=</literal>
                 </entry>
                 <entry>Net object name</entry>
-                <entry>Client remote address</entry>
-                <entry/>
+                <entry>Net incl. parents. The net must come before the condition in the configuration. For a net that the parser does not know, it reports an error and continues: no client is in that net.</entry>
               </row>
               <row>
                 <entry>
@@ -3914,9 +3986,8 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>String or REGEX</entry>
-                <entry>TACACS+ client remote address or RADIUS Calling-Station-Id, if available</entry>
-                <entry/>
+                <entry>IP address or prefix, text, or REGEX</entry>
+                <entry>TACACS+ client remote address or RADIUS Calling-Station-Id, if available. A value that is not an address is text: the condition compares it with the client address text.</entry>
               </row>
               <row>
                 <entry>
@@ -3943,9 +4014,9 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>conn.protocol</literal>
                 </entry>
                 <entry>
-                  <literal>== !=</literal>
+                  <literal>== != =~ !~</literal>
                 </entry>
-                <entry>Protocol</entry>
+                <entry>Protocol or REGEX</entry>
                 <entry><literal>tcp</literal>, <literal>udp</literal></entry>
               </row>
               <row>
@@ -3953,9 +4024,9 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>conn.transport</literal>
                 </entry>
                 <entry>
-                  <literal>== !=</literal>
+                  <literal>== != =~ !~</literal>
                 </entry>
-                <entry>Transport</entry>
+                <entry>Transport or REGEX</entry>
                 <entry><literal>tls</literal>, <literal>dtls</literal>, <literal>tcp</literal>, <literal>udp</literal></entry>
               </row>
               <row>
@@ -3973,10 +4044,10 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>device</literal>
                 </entry>
                 <entry>
-                  <literal>== !=</literal>
+                  <literal>== != =~ !~</literal>
                 </entry>
-                <entry>Device (host) object name, net object name or device address</entry>
-                <entry>incl. parents</entry>
+                <entry>Device (host) object name, net object name, device address, or REGEX</entry>
+                <entry>incl. parents. A REGEX compares with the device address text, as <literal>device.address</literal> does. For the device name, use <literal>device.name</literal>.</entry>
               </row>
               <row>
                 <entry>
@@ -4057,7 +4128,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>String or REGEX</entry>
+                <entry>Group object name or REGEX</entry>
                 <entry>group membership</entry>
               </row>
               <row>
@@ -4087,7 +4158,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>[deprecated, use <literal>client.name</literal>] String or REGEX</entry>
+                <entry>[deprecated, use <literal>client.dnsname</literal>] String or REGEX</entry>
                 <entry>client DNS PTR</entry>
               </row>
               <row>
@@ -4098,7 +4169,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                   <literal>== != =~ !~</literal>
                 </entry>
                 <entry>[deprecated, use <literal>device</literal>] String or REGEX</entry>
-                <entry>device or net object name (incl. parents), matches NAC remote address (rem_addr)</entry>
+                <entry>device or net object name (incl. parents), or device address</entry>
               </row>
               <row>
                 <entry>
@@ -4107,7 +4178,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>[deprecated, use <literal>device.name</literal>] String or REGEX</entry>
+                <entry>[deprecated, use <literal>device.dnsname</literal>] String or REGEX</entry>
                 <entry>NAS/NAD DNS PTR</entry>
               </row>
               <row>
@@ -4132,7 +4203,7 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
               </row>
               <row>
                 <entry>
-                  <literal>priv-lvlp</literal>
+                  <literal>priv-lvl</literal>
                 </entry>
                 <entry>
                   <literal>== != =~ !~</literal>
@@ -4159,18 +4230,18 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>RADIUS attribute value</entry>
-                <entry/>
+                <entry>RADIUS attribute value or REGEX</entry>
+                <entry>a numeric attribute (integer, time, enum) takes a number or a value name, and no REGEX; an octets or vsa attribute takes no condition</entry>
               </row>
               <row>
                 <entry>
                   <literal>realm</literal>
                 </entry>
                 <entry>
-                  <literal>== !=</literal>
+                  <literal>== != =~ !~</literal>
                 </entry>
-                <entry>Realm object name</entry>
-                <entry/>
+                <entry>Realm object name or REGEX</entry>
+                <entry>incl. parents</entry>
               </row>
               <row>
                 <entry>
@@ -4359,8 +4430,8 @@ set radius[Cisco:Cisco-AVPair] = "ip:inacl#2=permit ip any any"</screen>
                 <entry>
                   <literal>== != =~ !~</literal>
                 </entry>
-                <entry>tagName</entry>
-                <entry/>
+                <entry>tagName or REGEX</entry>
+                <entry>A REGEX is true if it matches a tag of the user.</entry>
               </row>
               <row>
                 <entry>
@@ -5861,7 +5932,15 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
             in the module: a RADIUS server cannot answer INFO requests, so the module must keep the
             AUTH answer for the full session. With the default time limit of 120 seconds, the module
             sends the INFO requests after this time to the RADIUS backend. Then the user data of the AUTH answer
-            is not available, and the authorizations can fail.</para>
+            is not available, and the authorizations can fail.
+            With <literal>mavis_tacplus_radius.pl</literal>, also set <literal>mavis cache timeout = 0</literal>
+            in the realm, as the sample does. With <literal>Authen::Radius</literal>, the script sends an IPv4 device address as
+            <literal>NAS-IP-Address</literal>, thus a RADIUS server with a policy for each NAS can give an answer for each device.
+            The realm cache keeps one answer for a user for all devices. With the realm cache, a device can get the
+            answer of the last login of the user on another device.
+            The default <literal>hash</literal> of <literal>tacinfo_cache</literal> includes the device address,
+            thus the module keeps an answer for each device. It also includes the client address: see the section
+            <emphasis>Realm Inheritance</emphasis>.</para>
         </listitem>
       </itemizedlist>
       <para>or</para>
@@ -5875,6 +5954,12 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
             login time.</para>
         </listitem>
       </itemizedlist>
+      <para>This second choice is correct only if the RADIUS server gives the same answer for the user on all devices
+        that use the same realm and module chain.
+        In a worker process, the realm cache keeps one answer for the user for all these devices.
+        Each <literal>AUTH</literal> answer for the user that the daemon caches replaces this answer.
+        Each worker process has its own cache. After a new connection, the requests can go to another worker process
+        that has no cached answer for the user. Then the user is unknown for the authorizations.</para>
       <para>Alternatively to <literal>mavis_tacplus_radius.pl</literal> the
         <literal>pamradius</literal> program may called by the
         <literal>external</literal> module. Results should be roughly
@@ -5892,7 +5977,11 @@ test:$1$pQtQsMuj$GKpIr5r2GNaZNfDfnCBtw.:15218:1:30:
       <section>
         <title>Sample Configuration</title>
         <screen xml:space="preserve">## Use tacinfo_cache to cache authorization data to disk.
-## RADIUS cannot answer INFO requests, so keep the AUTH answer with no time limit:
+## RADIUS cannot answer INFO requests, so keep the AUTH answer with no time limit.
+## The answer of mavis_tacplus_radius.pl can depend on the device. The default
+## hash keeps an answer for each device, but the realm cache keeps one answer
+## for all devices, so switch the realm cache off:
+mavis cache timeout = 0
 mavis module = tacinfo_cache {
     directory = /tmp/tacinfo
     user cache timeout = none
@@ -5915,7 +6004,28 @@ mavis module = external {
     <section>
       <title>Experimental Backends</title>
       <para><literal>mavis_tacplus_sms.pl</literal> is a sample (skeleton)
-        script to send One-Time Passwords via a SMS back-end.</para>
+        script to send One-Time Passwords via a SMS back-end.
+        A one-time password is good for one login only: after a correct code, the next challenge sends a new code.
+        After 3 wrong codes, the script removes the code, and the next challenge sends a new code.
+        The script keeps the codes in the directory that <literal>SMS_OTP_DIR</literal> names
+        (default <literal>/tmp/sms-otp/</literal>). If the directory does not exist, the script makes it with mode 0700.
+        If the directory is a symbolic link, or if the user of the back-end does not own it, or if its mode is not 0700 or 2700 (with the setgid bit),
+        the script writes a message to its standard error, sends no code and accepts no code: the login fails.
+        The directory must be on a local file system.
+        Make sure that no other user can rename or remove the code directory:
+        put it in a directory that only the user of the back-end can change,
+        or in a directory with the sticky bit, such as <literal>/tmp</literal>.
+        The script locks the directory, so one request at a time uses it.
+        <literal>SENDMAIL</literal> names the command that sends the code, with its arguments
+        (default <literal>/usr/sbin/sendmail</literal>).
+        If the script cannot write all of the mail to the input of this command within 10 seconds, or the command does not end within 10 seconds, the script stops it with SIGKILL, and the challenge fails.
+        Processes that the command started can continue.
+        The user can get a code that the script does not accept.
+        While the command runs, all other SMS requests wait.
+        Thus, if the command does not end, a request can wait 10 seconds for each challenge before it.
+        If the script stops while it makes the code directory, a directory can stay in the parent directory.
+        Its name is the name of the code directory, a dot and 16 hexadecimal digits.
+        You can remove it.</para>
     </section>
     <section>
       <title>Error Handling</title>
@@ -5984,6 +6094,8 @@ mavis module = external {
         listen { port = 1812 protocol = UDP aaa.protocol = radius.udp }
         listen { port = 1813 protocol = UDP aaa.protocol = radius.udp flag = accounting }
 }</screen>
+      <para>At the start, the daemon logs one warning for each TCP or SCTP listener whose configuration allows TACACS+ and RADIUS: no <literal>aaa.protocol</literal> of the listener and no <literal>aaa.protocol.allowed</literal> of its realm limits it. An example is <literal>listener [0.0.0.0]:49 accepts TACACS+ and RADIUS; set "aaa.protocol" to limit it</literal>. This is a check of the configuration only. A warning does not show that the listener takes both protocols. The check uses only the settings of the listener and of its realm. The settings of a device, for example a target realm, can still reject or allow a protocol. With <literal>net.ipv4.tcp_l3mdev_accept=1</literal>, a TCP listener whose socket is in no VRF takes the clients of each VRF. If the realm of the listener is the default realm (no <literal>realm</literal>, <literal>realm = default</literal>, or a realm name that does not exist) and a realm has the name of the VRF of the client, a connection gets that realm. The check knows no client, thus it uses the realm of the listener. For a listener that is not bound yet, the check uses the VRF of its <literal>vrf</literal> setting. The socket can get another device name later (an alternative name of the device, or the scope of a link-local IPv6 address), and then a connection can get another realm.</para>
+      <para>The first worker after the start or after a reload (<literal>SIGHUP</literal>) does the check. Thus, if no warning is logged, the listeners are not always limited. In single process mode (<literal>single process = yes</literal>), the daemon does not do the check. With <literal>instances min = 0</literal>, the warning comes when the first connection starts the first worker. If the first worker stops before it does the check, or if <emphasis role="bold">spawnd</emphasis> cannot send all listeners to it, the daemon does not do the missing checks until the next start or reload. In the second case, <emphasis role="bold">spawnd</emphasis> logs the number of listeners that it did not send.</para>
     </section>
     <section>
       <title>RADIUS DACLs</title>

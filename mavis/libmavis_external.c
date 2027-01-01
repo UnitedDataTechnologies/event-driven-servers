@@ -32,6 +32,7 @@
 #include "misc/io.h"
 #include "misc/io_sched.h"
 #include "misc/io_child.h"
+#include "misc/sig_segv.h"
 #include "misc/ostype.h"
 
 static const char rcsid[] __attribute__((used)) = "$Id$";
@@ -48,6 +49,7 @@ static const char rcsid[] __attribute__((used)) = "$Id$";
   int child_cur;				\
   int child_min;				\
   int child_max;				\
+  int timeout;					\
   int ncx;					\
   struct context **cx;				\
   struct context_stat *cx_stat;			\
@@ -92,6 +94,7 @@ struct context {
     u_int in_use:1;
     u_int canceled:1;
     u_int once:1;		// a new child does not get the request again
+    u_int timedout:1;		// the child did not answer in time: the request gets MAVIS_TIMEOUT
     av_ctx *ac;
     int index;
     int result;
@@ -225,6 +228,7 @@ exec = path argv0 argv1 argv2...
 setenv a = b
 childs min = n
 childs max = n
+timeout = n
 home = dir
 user-id = uid
 group-id = gid
@@ -266,6 +270,17 @@ static int mavis_parse_in(mavis_ctx *mcx, struct sym *sym)
 		continue;
 	    default:
 		parse_error_expect(sym, S_min, S_max, S_unknown);
+	    }
+	case S_timeout:{
+		sym_get(sym);
+		parse(sym, S_equal);
+		unsigned int line = sym->line;
+		mcx->timeout = parse_int(sym);
+		if (mcx->timeout < 1) {
+		    sym->line = line;
+		    parse_error(sym, "timeout must be at least 1 second");
+		}
+		continue;
 	    }
 	case S_setenv:
 	    mavis_setenv_parse(sym, &mcx->setenv, &mcx->envcount);
@@ -318,7 +333,8 @@ static int mavis_parse_in(mavis_ctx *mcx, struct sym *sym)
 	    mavis_module_parse_action(mcx, sym);
 	    continue;
 	default:
-	    parse_error_expect(sym, S_script, S_userid, S_groupid, S_home, S_childs, S_setenv, S_exec, S_action, S_closebra, S_unknown);
+	    parse_error_expect(sym, S_script, S_userid, S_groupid, S_home, S_childs, S_timeout, S_setenv, S_exec, S_action, S_closebra,
+			       S_unknown);
 	}
     }
 }
@@ -346,6 +362,7 @@ static void mavis_drop_in(mavis_ctx *mcx)
 
     for (int i = 0; i < mcx->child_max; i++)
 	if (mcx->cx[i]) {
+	    io_sched_drop(mcx->io, mcx->cx[i]);
 	    if (mcx->cx[i]->fd_in > -1)
 		io_close(mcx->io, mcx->cx[i]->fd_in);
 	    if (mcx->cx[i]->fd_out > -1)
@@ -409,11 +426,13 @@ static void answer_outgoing(mavis_ctx *mcx, int cur __attribute__((unused)))
     }
 }
 
-// no child takes the request: a backend error, sent from the event loop as child_died() can run in mavis_send_in()
-static void answer_error(mavis_ctx *mcx, struct query *q)
+// no child takes the request (MAVIS_FINAL: a backend error), or it timed out; sent from the event loop as child_died() can run in mavis_send_in()
+static void answer_error(mavis_ctx *mcx, struct query *q, int result)
 {
-    q->result = MAVIS_FINAL;
+    q->result = result;
     av_set(q->ac, AV_A_RESULT, AV_V_RESULT_ERROR);
+    if (result == MAVIS_TIMEOUT)
+	av_set(q->ac, AV_A_COMMENT, "timed out");
     RB_insert(mcx->outgoing, q);
     if (mcx->io_context_parent) {
 	io_sched_drop(mcx->io, mcx);
@@ -447,6 +466,7 @@ static void start_backlog(struct context *ctx)
 
 static void child_died(struct context *ctx, int cur __attribute__((unused)))
 {
+    io_sched_drop(ctx->mcx->io, ctx);
     if (ctx->fd_in > -1) {
 	io_close(ctx->mcx->io, ctx->fd_in);
 	ctx->fd_in = -1;
@@ -460,7 +480,9 @@ static void child_died(struct context *ctx, int cur __attribute__((unused)))
     if (ctx->ac || !ctx->mcx->cx[i]->counter) {	// might be called multiple times else
 	DebugIn(DEBUG_PROC);
 
-	if (ctx->mcx->cx[i]->counter < 2) {
+	if (ctx->timedout) {
+	    // child_timeout() logged it; the respawn throttle is for a child that ends by itself
+	} else if (ctx->mcx->cx[i]->counter < 2) {
 	    logmsg("%s: %lu: terminated before finishing first request", ctx->mcx->argv[0], (u_long) ctx->pid);
 	    ctx->mcx->reaphist[ctx->mcx->reapcur] = io_now.tv_sec + REAPINT;
 	    ctx->mcx->reapcur++;
@@ -488,7 +510,7 @@ static void child_died(struct context *ctx, int cur __attribute__((unused)))
 
 	fork_child(ctx->mcx, i);
 
-	if (ctx->mcx->cx[i] && !ctx->once) {
+	if (ctx->mcx->cx[i] && !ctx->once && !ctx->timedout) {
 	    ctx->mcx->cx[i]->ac = ctx->ac;
 	    ctx->mcx->cx[i]->canceled = ctx->canceled;
 	    ctx->ac = NULL;
@@ -504,7 +526,7 @@ static void child_died(struct context *ctx, int cur __attribute__((unused)))
 	    else {
 		struct query *q = Xcalloc(1, sizeof(struct query));
 		q->ac = ctx->ac;
-		answer_error(mcx, q);
+		answer_error(mcx, q, ctx->timedout ? MAVIS_TIMEOUT : MAVIS_FINAL);
 	    }
 	    ctx->ac = NULL;
 	    if (mcx->cx[i])
@@ -516,7 +538,7 @@ static void child_died(struct context *ctx, int cur __attribute__((unused)))
 		RB_search_and_delete(mcx->backlog_app_ctx, q);
 		RB_delete_but_keep_data(mcx->backlog_fifo, rbn);
 		mcx->backlog_cur--;
-		answer_error(mcx, q);
+		answer_error(mcx, q, MAVIS_FINAL);
 	    }
 	}
 
@@ -525,6 +547,15 @@ static void child_died(struct context *ctx, int cur __attribute__((unused)))
 
 	DebugOut(DEBUG_PROC);
     }
+}
+
+static void child_timeout(struct context *ctx, int cur __attribute__((unused)))
+{
+    logmsg("%s: %lu: no answer in %d seconds. Terminating.", ctx->mcx->argv[0], (u_long) ctx->pid, ctx->mcx->timeout);
+    ctx->timedout = 1;
+    // SIGKILL: a back-end that ignores SIGTERM would stay next to its replacement
+    kill(ctx->pid, SIGKILL);
+    child_died(ctx, -1);
 }
 
 static void read_from_child(struct context *ctx, int cur)
@@ -641,6 +672,7 @@ static void read_from_child(struct context *ctx, int cur)
 		    av_free(ctx->ac);
 		    ctx->ac = ans;
 		    ctx->in_use = 0;
+		    io_sched_drop(ctx->mcx->io, ctx);
 		    ctx->mcx->usage--;
 		    if (result == MAVIS_FINAL) {
 			char *r = av_get(ctx->ac, AV_A_RESULT);
@@ -796,6 +828,8 @@ static int fork_child(mavis_ctx *mcx, int i)
     fflush(stderr);
 #endif
 
+    // before fork(): the child does not allocate the environment
+    char **env = backend_env(mcx->env, common_data.coredumpdir);
     switch ((childpid = io_child_fork(NULL, NULL))) {
     case 0:
 	close(fi[1]);
@@ -819,15 +853,13 @@ static int fork_child(mavis_ctx *mcx, int i)
 	    dprintf(2, "The user and group ids stay %lu:%lu: the change to %lu:%lu failed (%s)\n", (u_long) geteuid(), (u_long) getegid(),
 		    (u_long) mcx->uid, (u_long) mcx->gid, strerror(errno));
 
-	if (mcx->env)
-	    execve(mcx->path, mcx->argv, mcx->env);
-	else
-	    execv(mcx->path, mcx->argv);
+	child_exec_backend(mcx->path, mcx->argv, env, common_data.coredumpdir);
 
 	// the worker logs each stderr line of the child; syslog() of the worker is not safe here
 	dprintf(2, "exec (%s): %s\n", mcx->path, strerror(errno));
 	exit(0);
     case -1:
+	free(env);
 	logerr("fork (%s:%d)", __FILE__, __LINE__);
 	close(fi[0]);
 	close(fo[0]);
@@ -837,6 +869,7 @@ static int fork_child(mavis_ctx *mcx, int i)
 	close(fe[1]);
 	return -1;
     }
+    free(env);
     signal(SIGCHLD, SIG_IGN);
 
     close(fi[0]);
@@ -909,7 +942,7 @@ static int start_query(struct context *ctx)
 	    q->ac = ctx->ac;
 	    ctx->ac = NULL;
 	    ctx->mcx->usage--;
-	    answer_error(ctx->mcx, q);
+	    answer_error(ctx->mcx, q, MAVIS_FINAL);
 	    return -1;
 	}
 	// child_died() takes a child with a counter below 2 as one that exited at its first request
@@ -918,6 +951,8 @@ static int start_query(struct context *ctx)
 	ctx->b_out[l++] = '=';
 	ctx->b_out[l++] = '\n';
 	ctx->b_out_len = l;
+	io_sched_drop(ctx->mcx->io, ctx);
+	io_sched_add(ctx->mcx->io, ctx, (void *) child_timeout, ctx->mcx->timeout, 0);
 	write_to_child(ctx, ctx->fd_out);
     }
     return 0;
@@ -1007,8 +1042,11 @@ static int mavis_send_in(mavis_ctx *mcx, av_ctx **ac)
 	if (!mcx->io_context_parent) {
 	    rb_node_t *r;
 
-	    while (mcx->cx[i] && mcx->cx[i]->in_use)
-		io_poll(mcx->io, -1);
+	    while (mcx->cx[i] && mcx->cx[i]->in_use) {
+		int ms = io_sched_exec(mcx->io);	// child_timeout() can end the request
+		if (mcx->cx[i] && mcx->cx[i]->in_use)
+		    io_poll(mcx->io, ms);
+	    }
 
 	    r = RB_first(mcx->outgoing);
 	    if (r) {
@@ -1122,6 +1160,7 @@ static void mavis_new(mavis_ctx *mcx)
 	mcx->child_min = 4, mcx->child_max = 20;
     else
 	mcx->child_min = 1, mcx->child_max = 1;
+    mcx->timeout = 60;
     mcx->io_context_parent = mcx->io;
 }
 

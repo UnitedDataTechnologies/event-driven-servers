@@ -48,6 +48,7 @@ import os
 import select
 import time
 
+from .config import CRASH_FILE
 from .daemon import LINUX, alive, tcp_fds
 from .tacacs import Closed, ProtocolError
 
@@ -75,41 +76,56 @@ def _size(path):
 
 
 def sanitizer_reports(tmp):
-    return {p: _size(p) for p in glob.glob(os.path.join(tmp, "asan.*")) + glob.glob(os.path.join(tmp, "ubsan.*"))}
+    found = []
+    for kind in ("asan", "ubsan"):
+        found += glob.glob(os.path.join(glob.escape(tmp), kind + ".*"))
+    return {p: _size(p) for p in found}
 
 
 def tcp_sockets(pid):
     return len(tcp_fds(pid))
 
 
+class Position:
+    """Where the crash markers and the sanitizer reports in the scratch directory of daemon end now.
+
+    Take it before the start: a Baseline since it reads what the start writes.
+    """
+
+    def __init__(self, daemon):
+        self.crash_offset = _size(os.path.join(daemon.tmp, CRASH_FILE))
+        self.reports = sanitizer_reports(daemon.tmp)
+
+
 class Baseline:
     """State before a test; check() compares against it.
 
-    since: the Baseline of the previous test on the same daemon. Crash
-    markers and sanitizer reports are then read from where its check()
-    stopped, so nothing written between two tests is lost; check() moves
-    that position forward over what it reported.
+    sockets=False: no TCP socket count (/proc/<pid>/fd of a worker that is not dumpable is not readable).
+    since: the Baseline of the previous test on the same daemon, or the
+    Position before the start of the daemon. Crash markers and sanitizer
+    reports are then read from there, so nothing written between two tests
+    or during the start is lost; check() moves that position forward over
+    what it reported. Without since, they are read from their end now.
     """
 
-    def __init__(self, daemon, since=None):
+    def __init__(self, daemon, since=None, sockets=True):
         self.daemon = daemon
-        if since is not None:
-            self.crash_offset, self.reports = since.crash_offset, dict(since.reports)
-        else:
-            self.crash_offset, self.reports = _size(self._crash_file), sanitizer_reports(daemon.tmp)
+        self.count_sockets = LINUX and sockets
+        since = since or Position(daemon)
+        self.crash_offset, self.reports = since.crash_offset, dict(since.reports)
         self._read = (self.crash_offset, dict(self.reports))
         self.processes = daemon.snapshot()
         self.workers = set(daemon.workers())
         # a process that exited before workers() read it can be a worker: it is not a MAVIS child
         self.mavis_children = {pid for pid, start in self.processes.items()
                                if pid not in self.workers and alive(pid, start)}
-        self.sockets = {pid: tcp_sockets(pid) for pid in self.workers} if LINUX else {}
-        names = set(daemon.LOGS) | {os.path.basename(p)[:-4] for p in glob.glob(os.path.join(daemon.tmp, "*.log"))}
-        self.logs = {name: daemon.log_size(name) for name in names}
+        self.sockets = {pid: tcp_sockets(pid) for pid in self.workers} if self.count_sockets else {}
+        names = set(daemon.LOGS) | {os.path.basename(p)[:-4] for p in glob.glob(os.path.join(glob.escape(daemon.tmp), "*.log"))}
+        self.logs = {name: daemon.log_offset(name) for name in names}
 
     @property
     def _crash_file(self):
-        return os.path.join(self.daemon.tmp, "crash.pids")
+        return os.path.join(self.daemon.tmp, CRASH_FILE)
 
     def forget(self, pid):
         """The test killed or retired this process on purpose."""
@@ -171,7 +187,7 @@ class Baseline:
         return []
 
     def sockets_held(self):
-        if not LINUX:
+        if not self.count_sockets:
             return []
         deadline = time.monotonic() + SOCKET_SETTLE
         while True:

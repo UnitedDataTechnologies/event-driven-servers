@@ -326,9 +326,9 @@ static void do_author(tac_session *session)
     }
 
     session->profile = NULL;
-    // a user lookup that was not sent is not "user not found": "permit if-authenticated" does not apply
-    if (!session->user && session->mavis_unsent) {
-	report(DEBAUTHZ, "user '%s': MAVIS request not sent, denied", session->username.txt);
+    // a user lookup without an answer is not "user not found": "permit if-authenticated" does not apply
+    if (!session->user && session->mavis_noanswer) {
+	report(DEBAUTHZ, "user '%s': no MAVIS answer, denied", session->username.txt);
 	send_author_reply(session, TAC_PLUS_AUTHOR_STATUS_FAIL, session->message.txt, NULL, 0, NULL);
 	return;
     }

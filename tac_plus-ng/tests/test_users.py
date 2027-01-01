@@ -443,6 +443,7 @@ ENABLE = """
 	}
 	user login { password login = clear loginpw enable = login }
 	user permitted { password login = clear loginpw enable = permit }
+	user logpermit { password login = clear loginpw enable = permit }
 	user plain { password login = clear loginpw }
 	user denied { password login = clear loginpw enable = deny }
 	user levels {
@@ -516,6 +517,17 @@ class Enable(DaemonTestCase):
         self.assertEqual(r.prompts, ["Username: ", BANNER + "Password: ", "Enable Password: "], r)
         r = self.anonymous("127.0.0.51", "permitted", ["loginpw"])
         self.assertEqual(r.statuses, ["GETUSER", "GETPASS", "PASS"], r)
+
+    def test_anonymous_enable_deny_logs_the_permit(self):
+        """"enable = permit" after the user and the login password: the log line says "succeeded (permitted)", as without the user prompt."""
+        offset = self.daemon.log_end("authentication")
+        r = self.anonymous("127.0.0.51", "logpermit", ["loginpw"])
+        self.assertEqual(r.statuses, ["GETUSER", "GETPASS", "PASS"], r)
+        content = self.daemon.wait_log("authentication", "\tlogpermit\ttty0\t127.0.0.1\tenable 15 succeeded (permitted)\n", offset=offset)
+        # only this test uses logpermit: lines of earlier tests can still arrive; the login step has a line of its own
+        self.assertEqual([line.split("\t", 1)[1] for line in content.splitlines() if "\tlogpermit\t" in line],
+                         ["logpermit\ttty0\t127.0.0.1\tenforced enable login succeeded",
+                          "logpermit\ttty0\t127.0.0.1\tenable 15 succeeded (permitted)"])
 
     def test_anonymous_enable_deny_wrong_login_password(self):
         r = self.anonymous("127.0.0.51", "levels", ["level15pw"])

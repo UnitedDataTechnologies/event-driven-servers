@@ -57,11 +57,13 @@ import time
 import unittest
 from unittest import mock
 
-from tactest import (LINUX, SOURCE, DaemonTestCase, Stub, Syslog, cpu_seconds, features, needs_loopback_net, needs_syslog,
-                     needs_udp_diag, needs_wchan, radius, sample, syslog_outside, tacacs, tls, udp_diag_missing, wchan)
+from tactest import (LINUX, SOURCE, DaemonTestCase, Stub, Syslog, cpu_seconds, features, needs_epoll, needs_loopback_net,
+                     needs_syslog, needs_udp_diag, needs_wchan, radius, sample, syslog_outside, tacacs, tls, udp_diag_missing,
+                     wchan)
 from tactest.daemon import (alive, binary, candidate_ports, complete_lines, exiting, forked, free_udp_port, parse_only,
                             proc_stat, process_title, sigstop, spawnd_queue, udp_sockets, unix_diag_missing)
-from test_eap import CRL_PL_MODULE, CrlPerlModuleBasedir, chain_file, crl_perl_missing, revoke
+from tactest.failing_alloc import FailingAlloc, cannot_fail_alloc
+from test_eap import CRL_PL_MODULE, CrlPerlModuleBasedir, chain_file, crl_names, crl_perl_missing, revoke
 from test_process import DoneMessagesWaitForSpawnd, resume
 
 TACTEST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tactest")
@@ -291,6 +293,50 @@ class TacacsOverTls(TlsTestCase):
                          {"tactest-device": "localhost", "tactest-transport": "tcp"})
 
 
+class TlsDataWithoutMemory(TlsTestCase):
+    """The worker gets no memory for the tls_data of a TLS connection: it logs that and exits with EX_OSERR.
+
+    spawnd starts a new worker, which serves the next connection.
+    """
+
+    LISTEN = {"tls": "tls = yes"}
+    BODY = None
+
+    def fail_one_connection(self):
+        alloc = FailingAlloc("calloc", tls.TLS_DATA_SIZE)
+        self.addCleanup(alloc.remove)
+        with alloc.environ():
+            d = self.start_daemon((TLS_REALM + POLICY) % self.paths, listen=self.LISTEN)
+        self.assertTrue(self.connect_tls(daemon=d).pap("alice", "alicepw").ok)    # the worker has read its configuration
+        alloc.arm()
+        with self.assertRaises((tacacs.Closed, ssl.SSLError, ConnectionError)):
+            self.connect_tls(daemon=d).pap("alice", "alicepw")
+        pid = alloc.failed()
+        d.baseline.forget(pid)
+        self.assertEqual(alloc.exit_code(pid), os.EX_OSERR)
+        self.assertTrue(self.connect_tls(daemon=d).pap("alice", "alicepw").ok)
+        self.assertNotIn(pid, d.workers())
+
+    def test_worker_exits_and_a_new_one_serves(self):
+        self.fail_one_connection()
+
+    @needs_syslog
+    @unittest.skipIf(os.environ.get("TACTEST_DEBUG"), "with a debug mask, the worker logs to stderr")
+    def test_worker_logs_the_failure(self):
+        why = cannot_fail_alloc("tac_plus-ng")
+        if why:     # before syslog_outside(): a skip in the namespace run fails the outer test
+            self.skipTest(why)
+        if syslog_outside(self):
+            return
+        log = Syslog(self)
+        self.fail_one_connection()
+        text = re.compile(rb"calloc \(\S*memops\.c:\d+\): Cannot allocate memory")
+        deadline = time.monotonic() + 5
+        while not any(text.search(m) for m in log.messages) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len([m for m in log.messages if text.search(m)]), 1, log.messages)
+
+
 @needs_loopback_net
 class PeerCertSan(TlsTestCase):
     """The subjectAltNames of a client certificate select the device; a DNS name in there crashed the worker.
@@ -417,7 +463,7 @@ class AutoDetectRecordVersion(TlsTestCase):
             s.sendall(client_hello(record_version))
             try:
                 return s.recv(5)
-            except (ConnectionError, socket.timeout):
+            except (ConnectionError, TimeoutError):
                 return b""
 
     def test_record_versions(self):
@@ -779,6 +825,7 @@ class TlsRejectReason(TlsTestCase):
         cls.other = tls.CA(cls.__name__ + "-other")
         cls.certs["untrusted"] = cls.other.issue("untrusted", "/CN=certnas.tactest")
         cls.certs["expired"] = cls.ca.issue("expired", "/CN=certnas.tactest", expired=True)
+        cls.certs["rsa1024"] = cls.ca.issue("rsa1024", "/CN=certnas.tactest", rsa_bits=1024)
 
     @classmethod
     def tearDownClass(cls):
@@ -788,9 +835,9 @@ class TlsRejectReason(TlsTestCase):
             if not cls._failed:
                 cls.other.remove()
 
-    def record(self, client, msgid="CONN-REJECT"):
-        """Run client(daemon) against a daemon of this test; the fields of the first msgid record."""
-        d = self.start_daemon(TLS_REALM % self.paths + REJECT_LOG + POLICY, listen={"tls": "tls = yes"})
+    def record(self, client, msgid="CONN-REJECT", realm="", **kw):
+        """Run client(daemon) against a daemon of this test (realm: more realm settings); the fields of the first msgid record."""
+        d = self.start_daemon(TLS_REALM % self.paths + realm + REJECT_LOG + POLICY, listen={"tls": "tls = yes"}, **kw)
         try:
             client(d)
         except (OSError, ssl.SSLError, tacacs.Closed):
@@ -800,9 +847,9 @@ class TlsRejectReason(TlsTestCase):
             if fields[0].endswith(" " + msgid):
                 return dict(zip(REJECT_LOG_FIELDS, fields[1:]))
 
-    def tls_client(self, ctx):
+    def tls_client(self, ctx, **kw):
         def client(d):
-            c = self.connect(daemon=d, listener="tls", tls=ctx, server_hostname="localhost", timeout=10.0)
+            c = self.connect(daemon=d, listener="tls", tls=ctx, server_hostname="localhost", timeout=10.0, **kw)
             c.pap("alice", "alicepw")   # TLS 1.3: a refused client certificate shows up after the handshake
         return client
 
@@ -846,6 +893,40 @@ class TlsRejectReason(TlsTestCase):
     def test_expired_client_certificate(self):
         r = self.record(self.tls_client(self.context("expired")))
         self.assertRejected(r, "0A000086", "certificate verify failed", "10", "certificate has expired")
+
+    def weak_client(self, cert):
+        return self.tls_client(self.ca.context(cert, ciphers=tls.SECLEVEL_0))
+
+    def level_0_env(self):
+        """The OpenSSL default level is 2 on many hosts: with level 0 there, only ssl_init() sets level 2."""
+        return {"OPENSSL_CONF": self.scratch_file("openssl.cnf", tls.SECLEVEL_0_CNF)}
+
+    def test_sha1_signed_client_certificate(self):
+        """SSL_CTX_set_security_level(ctx, 2) in ssl_init(): no SHA-1 signature."""
+        cert = tls.issue_sha1(self.ca, "sha1", "/CN=certnas.tactest")
+        r = self.record(self.weak_client(cert), env=self.level_0_env())
+        self.assertRejected(r, "0A000086", "certificate verify failed", "68", "CA signature digest algorithm too weak")
+
+    def test_client_key_below_security_level_2(self):
+        """Level 2 needs 112 bits; RSA 1024 has 80."""
+        r = self.record(self.weak_client(self.certs["rsa1024"]), env=self.level_0_env())
+        self.assertRejected(r, "0A000086", "certificate verify failed", "66", "EE certificate key too weak")
+
+    def test_security_level_of_the_cipher_list(self):
+        """"@SECLEVEL" in tls ciphers comes after the level of ssl_init(), so it can also lower the level."""
+        cert = tls.issue_sha1(self.ca, "sha1", "/CN=certnas.tactest")
+        r = self.record(self.weak_client(cert), "CONN-START", realm='\ttls ciphers = "%s"\n' % tls.SECLEVEL_0)
+        self.assertEqual(r, dict(version="TLSv1.3", error_code="", error="", verify_code="", verify="", hint=""))
+
+    @needs_loopback_net
+    def test_client_of_no_device(self):
+        """accept_control_common() rejects a client from an address of no device before the handshake.
+
+        The certificate names device certnas.tactest, but only a device of the address starts TLS.
+        """
+        template = self.TEMPLATE.replace("address = 127.0.0.0/8", "address = 127.0.0.1/32")   # 127.0.0.77: no device
+        r = self.record(self.tls_client(self.context("certnas"), source="127.0.0.77"), template=template)
+        self.assertEqual(r, dict(version="", error_code="", error="", verify_code="", verify="", hint="host unknown"))
 
     def test_no_client_certificate(self):
         """The handshake succeeds, the daemon refuses afterwards: no OpenSSL error, the reason is in ${hint}."""
@@ -1208,7 +1289,7 @@ class PskHelloTimer(TlsTestCase):
         s.sendall(PskHelloWait.HELLO_START)
         time.sleep(62)
         s.settimeout(0.5)
-        with self.assertRaises(socket.timeout, msg="the daemon closed the connection of the device"):
+        with self.assertRaises(TimeoutError, msg="the daemon closed the connection of the device"):
             s.recv(1)
 
 
@@ -1503,6 +1584,26 @@ class TlsMinVersionBugCompatibility(TlsMinVersionCase):
                          server_hostname="localhost", timeout=10.0)
         self.assertEqual(c.sock.version(), "TLSv1.2")
         self.assertTrue(c.pap("alice", "alicepw").ok)
+
+
+class TlsDefaultCiphers(TlsTestCase):
+    """Without "tls ciphers", TLS 1.2 takes the ECDHE list of new_realm(), not the OpenSSL default."""
+
+    LISTEN = {"radius-tls": "tls = yes aaa.protocol = radius.tls"}
+    BODY = TLS_REALM + DEVICES + RADSEC
+
+    def radsec12(self, cipher):
+        ctx = self.context("certnas", minimum=TLS12, maximum=TLS12, ciphers=cipher)
+        return self.radius("radsec", listener="radius-tls", tls=ctx, timeout=5.0).access_request("alice", "alicepw")
+
+    def test_cipher_of_the_default_list(self):
+        self.assertEqual(self.radsec12("ECDHE-ECDSA-AES128-GCM-SHA256").code_name, "Access-Accept")
+
+    def test_cipher_outside_the_default_list_is_refused(self):
+        """OpenSSL 3.0 and later have ECDHE-ECDSA-AES128-SHA in their default list; the daemon does not."""
+        with self.assertRaises(ssl.SSLError) as cm:
+            self.radsec12("ECDHE-ECDSA-AES128-SHA")
+        self.assertEqual(cm.exception.reason, "SSLV3_ALERT_HANDSHAKE_FAILURE", cm.exception)
 
 
 class TlsMinVersionSniCase(TlsTestCase):
@@ -3598,6 +3699,47 @@ class RadiusDtlsRealmAutoDetectOff(RadiusOverDtls):
     BODY = RadiusOverDtls.BODY + "\ttls auto-detect = no\n"
 
 
+class ListenerAaaProtocolDtls(TlsTestCase):
+    """aaa.protocol on a "protocol = UDP tls = yes" listener: radius.dtls answers RADIUS over DTLS, another value refuses it."""
+
+    UDP = True
+    LISTEN = {"radius-dtls": "protocol = UDP tls = yes aaa.protocol = radius.dtls",
+              "radius-udp-on-dtls": "protocol = UDP tls = yes aaa.protocol = radius.udp",
+              "radius-tls-on-dtls": "protocol = UDP tls = yes aaa.protocol = radius.tls"}
+    BODY = TLS_REALM + RADIUS_DEVICES + RADSEC + """
+	log connection {
+		destination = "$tmp/connection.log"
+		connection format = "$${msgid}$${FS}$${hint}"
+	}
+	connection log = connection
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        if not tls.dtls_client_available():
+            raise unittest.SkipTest("openssl s_client has no DTLS or no -bind")
+        super().setUpClass()
+
+    def request(self, listener, timeout=10.0):
+        sock = tls.DtlsSocket((self.daemon.address, self.daemon.ports[listener]), self.ca.cert, self.certs["certnas"],
+                              timeout=timeout)
+        return self.radius("radius/dtls", listener=listener, sock=sock, timeout=timeout).access_request("alice", "alicepw")
+
+    def assert_refused(self, listener):
+        with self.assertRaises((TimeoutError, ConnectionError)):
+            self.request(listener, timeout=3.0)
+        self.wait_log("connection", "CONN-REJECT\tradius.dtls is not the aaa.protocol of the listener\n")
+
+    def test_radius_dtls(self):
+        self.assertEqual(self.request("radius-dtls").code_name, "Access-Accept")
+
+    def test_radius_udp_listener_refuses_dtls(self):
+        self.assert_refused("radius-udp-on-dtls")
+
+    def test_radius_tls_listener_refuses_dtls(self):
+        self.assert_refused("radius-tls-on-dtls")
+
+
 class DtlsTargetRealmOfTheDevice(TlsTestCase):
     """DTLS on a "tls = auto" listener whose realm has no certificate, for a device whose target-realm has one."""
 
@@ -3753,7 +3895,7 @@ class DtlsMinimumVersion(TlsTestCase):
 
     UDP = True
     LISTEN = {"dtls": "protocol = UDP tls = yes", "auto": "protocol = UDP tls = auto", "plain": "protocol = UDP"}
-    WEAK = "DEFAULT:@SECLEVEL=0"
+    WEAK = tls.SECLEVEL_0
     BODY = (TLS_REALM + '\ttls ciphers = "%s"\n' % WEAK
             + DEVICES.replace("key = ipkey", "key = ipkey\n\t\tradius.key = radsecret") + RADSEC)
 
@@ -4024,7 +4166,7 @@ class Radius11OverTls(TlsTestCase):
 
         daemon has PROTOCOL_LOG: its CONN-REJECT record gives the reason.
         """
-        offset = len(daemon.read_log("connection").encode())
+        offset = daemon.log_end("connection")
         if "libressl" not in features():
             self.assertAlert120([], tls12=tls12, listener=listener, daemon=daemon, server_hostname=server_hostname)
         else:
@@ -4129,7 +4271,7 @@ class Radius11OverDtls(TlsTestCase):
 
         daemon has PROTOCOL_LOG: its CONN-REJECT record gives the reason, after the handshake for LibreSSL.
         """
-        offset = len(daemon.read_log("connection").encode())
+        offset = daemon.log_end("connection")
         if "libressl" not in features():
             self.assertAlert120([], version=version, daemon=daemon)
         else:
@@ -4866,6 +5008,7 @@ class DtlsHandshakeTimer(TlsTestCase):
                 self.assertEqual(server_hellos(datagrams), 2, "flights")
 
     @unittest.skipUnless(LINUX, "the worker from /proc")
+    @needs_epoll
     def test_evicted_context_in_the_handshake_ends(self):
         """users_inc() queues cleanup() of the least recently used context: the DTLS timer must not go above it.
 
@@ -5459,7 +5602,7 @@ class PeerCertIntermediateCa(TlsTestCase):
 
     def outcome(self, d, client):
         """"PASS", or (where the client saw the refusal, the TLS alert, ${tls.peer.cert.verify.code} of the CONN-REJECT)."""
-        offset = len(d.read_log("connection").encode())
+        offset = d.log_end("connection")
         sock = socket.create_connection((d.address, d.ports["tls"]), timeout=10.0)
         self.addCleanup(sock.close)
         port = sock.getsockname()[1]    # before the handshake: after a reset, OpenBSD has no local address
@@ -5947,6 +6090,33 @@ class TlsSetupError(TlsTestCase):
         self.assertEqual(code, 78, out)
         self.assertIn(self.MISSING_KEY, out)
 
+    def test_parse_only_does_not_print_a_file_name_with_a_uri(self):
+        """A file name that holds "pkcs11:" prints as "pkcs11:...", as a "pkcs11:" URI does in a build without PKCS#11.
+
+        Before OpenSSL 3, ssl_init() gives a "pkcs11:" URI to the file functions, and their messages use tls_location().
+        """
+        secret = self.ca.path("pkcs11:pin-value=SECRETPIN")
+        missing = os.path.join(secret, "missing.pem")
+        for directive, name in (("key", "tls key-file"), ("cert", "tls cert-file"), ("ca", "tls ca-file"),
+                                ("chain", "tls cert-chain")):
+            with self.subTest(directive=directive):
+                kw = dict(cert=self.ca.server[0], key=self.ca.server[1])
+                kw[directive] = missing
+                code, out = parse_realm(self.ca, tls_realm(**kw))
+                self.assertEqual(code, 78, out)
+                self.assertIn('realm default: %s "pkcs11:..."' % name, out)
+                self.assertNotIn("SECRETPIN", out)
+        os.makedirs(secret, exist_ok=True)
+        other = self.ca.issue("other-key", "/CN=other.tactest")
+        cert, key = shutil.copy(self.ca.server[0], secret), shutil.copy(other[1], secret)
+        for kw, text in ((dict(cert=cert, key=key), 'tls cert-file "pkcs11:..." and tls key-file "pkcs11:..."'),
+                         (dict(cert=cert, key=other[1]), 'tls cert-file "pkcs11:..." and tls key-file "%s"' % other[1])):
+            with self.subTest(**kw):
+                code, out = parse_realm(self.ca, tls_realm(**kw))
+                self.assertEqual(code, 78, out)
+                self.assertIn("realm default: %s: SSL_CTX_check_private_key: " % text, out)
+                self.assertNotIn("SECRETPIN", out)
+
     def test_parse_only_names_the_certificate_file_that_holds_the_key(self):
         """Without "tls key-file", the key comes from "tls cert-file"; the message named "tls key-file"."""
         code, out = parse_realm(self.ca, tls_realm(cert="/nonexistent/server.pem"))
@@ -6133,7 +6303,7 @@ class TlsSetupError(TlsTestCase):
         self.addCleanup(sock.close)
         try:
             self.assertEqual(sock.recv(1), b"")     # the worker drops it: s_client ends, or no answer
-        except (socket.timeout, ConnectionError):
+        except (TimeoutError, ConnectionError):
             pass
         self.assertFalse(c.closed(timeout=2.0), "a refused DTLS-PSK datagram evicted the TACACS+ connection")
         self.assertTrue(c.pap("alice", "alicepw").status_name)
@@ -6149,7 +6319,7 @@ class TlsSetupError(TlsTestCase):
         self.assertEqual(plain.access_request("alice", "alicepw", message_authenticator=True).code_name, "Access-Accept")
         sock = tls.DtlsSocket((d.address, d.ports["dtls"]), self.ca.cert, self.certs["certnas"], timeout=2.0)
         self.addCleanup(sock.close)
-        with self.assertRaises((socket.timeout, ConnectionError)):     # the worker still drops it
+        with self.assertRaises((TimeoutError, ConnectionError)):     # the worker still drops it
             sock.recv(1)
         text = "DTLS detected but realm default has no certificate TLS after a TLS setup error"
         deadline = time.monotonic() + 10
@@ -6384,6 +6554,136 @@ class CrlDirPathBuffer(TlsTestCase):
                          {"tactest-device": "certnas", "tactest-transport": "tls"})
 
 
+class CrlDirEmptyName(TlsTestCase):
+    """tls crl-dir with a chain certificate that has an empty subject or issuer name.
+
+    X509_NAME_print_ex() prints nothing for an empty name, and BIO_read()
+    then returns -1. accept_control_tls() kept this in a size_t: it wrote
+    the string end before its name buffer and, without an AKI, gave md5v()
+    a length of SIZE_MAX. Without an AKI and without an issuer name, no CRL
+    directory applies: the daemon refuses the connection.
+    """
+
+    LISTEN = {"tls": "tls = yes"}
+    BODY = None
+    REFUSED = "cert issuer name not printable"
+
+    @classmethod
+    def empty_name_cert(cls, name, aki):
+        """A self-signed CA certificate with an empty subject and issuer name; aki: with an AKI keyIdentifier."""
+        key, crt, cnf = (cls.ca.path(name + ext) for ext in (".key", ".crt", ".cnf"))
+        with open(cnf, "w") as f:
+            f.write("[req]\ndistinguished_name = dn\n[dn]\n[v3]\nbasicConstraints = critical, CA:true\n"
+                    + ("subjectKeyIdentifier = hash\nauthorityKeyIdentifier = keyid:always\n" if aki else
+                       "subjectKeyIdentifier = none\nauthorityKeyIdentifier = none\n"))
+        tls._openssl("req", "-batch", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                     "-sha256", "-days", "2", "-subj", "/", "-config", cnf, "-extensions", "v3",
+                     "-keyout", key, "-out", crt)
+        return crt
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.empty_issuer = cls.empty_name_cert("empty-issuer", aki=False)
+        cls.empty_issuer_aki = cls.empty_name_cert("empty-issuer-aki", aki=True)
+        cls.empty_subject = cls.ca.issue("empty-subject", "/")[0]
+
+    def start(self, debug=1 << 14):     # "cert subject" and the refusal to stderr
+        return self.start_daemon(TLS_REALM % self.paths + '\ttls crl-dir = "$tmp/crl"\n' + POLICY,
+                                 listen=self.LISTEN, debug=debug)
+
+    def connect_with(self, d, extra):
+        """certnas, with extra as a second certificate of its chain."""
+        crt, key = self.certs["certnas"]
+        chain = crt[:-len(".crt")] + "-" + os.path.basename(extra)
+        with open(chain, "w") as f, open(crt) as c, open(extra) as e:
+            f.write(c.read() + e.read())
+        return self.connect(daemon=d, listener="tls", tls=self.ca.context((chain, key)), server_hostname="localhost",
+                            timeout=10.0)
+
+    def stderr(self, d):
+        with open(d.stderr_path, errors="replace") as f:
+            return f.read()
+
+    def test_empty_issuer_name_without_aki_is_refused(self):
+        d = self.start(debug=None)      # no "cert subject": only the issuer name is read
+        self.assertRefused(lambda: self.connect_with(d, self.empty_issuer))
+        self.assertTrue(self.connect(daemon=d).pap("alice", "alicepw").ok)
+
+    def test_refusal_is_logged(self):
+        d = self.start()
+        self.assertRefused(lambda: self.connect_with(d, self.empty_issuer))
+        self.assertIn("rejected (%s)" % self.REFUSED, self.stderr(d))
+
+    def test_empty_issuer_name_with_aki(self):
+        """With an AKI, the issuer name is only logged: the revocation path does not need it."""
+        d = self.start()
+        self.assertEqual(self.device_and_transport(self.connect_with(d, self.empty_issuer_aki)),
+                         {"tactest-device": "certnas", "tactest-transport": "tls"})
+        self.assertNotIn(self.REFUSED, self.stderr(d))
+
+    def test_empty_subject_name(self):
+        d = self.start()
+        self.assertEqual(self.device_and_transport(self.connect_with(d, self.empty_subject)),
+                         {"tactest-device": "certnas", "tactest-transport": "tls"})
+
+
+class CrlDirLookupError(TlsTestCase):
+    """tls crl-dir: only a missing <crl-dir>/<AKI>/<serial> file means "not listed".
+
+    Another error of the lookup (no search access, a path component that is
+    not a directory) refuses the certificate, and the daemon logs the file
+    name and the error.
+    """
+
+    LISTEN = {"tls": "tls = yes"}
+    BODY = None
+    REFUSED = "crl-dir lookup failed"
+
+    def start(self):
+        d = self.start_daemon(TLS_REALM % self.paths + '\ttls crl-dir = "$tmp/crl"\n' + POLICY,
+                              listen=self.LISTEN, debug=1 << 14)   # the refusal to stderr
+        aki, serial = crl_names(self.certs["certnas"])
+        os.makedirs(os.path.join(d.tmp, "crl"))
+        return d, os.path.join(d.tmp, "crl", aki), serial
+
+    def stderr(self, d):
+        with open(d.stderr_path, errors="replace") as f:
+            return f.read()
+
+    def assertLookupErrorRefused(self, d, crlfile, error):
+        self.assertRefused(lambda: self.connect_tls(daemon=d))
+        text = self.stderr(d)
+        self.assertIn("rejected (%s)" % self.REFUSED, text)
+        self.assertIn("%s: %s" % (crlfile, os.strerror(error)), text)
+
+    @unittest.skipIf(os.geteuid() == 0, "root has search access to a directory with mode 0")
+    def test_aki_directory_without_search_access_is_refused(self):
+        d, akidir, serial = self.start()
+        os.mkdir(akidir, 0)
+        self.addCleanup(os.chmod, akidir, 0o755)
+        self.assertLookupErrorRefused(d, os.path.join(akidir, serial), errno.EACCES)
+
+    def test_aki_path_that_is_a_file_is_refused(self):
+        d, akidir, serial = self.start()
+        open(akidir, "w").close()
+        self.assertLookupErrorRefused(d, os.path.join(akidir, serial), errno.ENOTDIR)
+
+    def test_listed_file_is_refused(self):
+        d, akidir, serial = self.start()
+        os.mkdir(akidir)
+        open(os.path.join(akidir, serial), "w").close()
+        self.assertRefused(lambda: self.connect_tls(daemon=d))
+        self.assertIn("rejected (peer cert revoked)", self.stderr(d))
+
+    def test_missing_file_passes(self):
+        d, akidir, _ = self.start()
+        os.mkdir(akidir)
+        self.assertEqual(self.device_and_transport(self.connect_tls(daemon=d)),
+                         {"tactest-device": "certnas", "tactest-transport": "tls"})
+        self.assertNotIn(self.REFUSED, self.stderr(d))
+
+
 def _hkdf_expand_label(secret, label, context, length=32):
     """RFC 8446 7.1 HKDF-Expand-Label with SHA-256, for at most one hash length."""
     full = b"tls13 " + label
@@ -6429,7 +6729,7 @@ def server_hello_extensions(sock):
     while len(data) < 5 or len(data) < 5 + struct.unpack("!H", data[3:5])[0]:
         try:
             chunk = sock.recv(4096)
-        except (ConnectionError, socket.timeout):
+        except (ConnectionError, TimeoutError):
             return None
         if not chunk:
             return None
@@ -6984,7 +7284,7 @@ class TlsCrlBackendLatency(TlsTestCase):
         stub.set(result={"CRL": result}, hold_type="CRL")
         before = len(stub.requests(type="CRL"))
         path = os.path.join(self.daemon.tmp, "latency.log")
-        offset = os.path.getsize(path) if os.path.exists(path) else 0
+        offset = self.daemon.log_end("latency")
 
         def release():
             deadline = time.monotonic() + 10

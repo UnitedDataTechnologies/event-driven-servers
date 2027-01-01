@@ -35,6 +35,7 @@
 #define DEBUG
 #endif
 #include "misc/version.h"
+#include "misc/sig_segv.h"
 
 #define TRISTATE_DUNNO  0
 #define TRISTATE_YES    1
@@ -212,6 +213,8 @@ int main(int argc, char **argv)
     extern int optind;
     struct mavis_ext_hdr_v1 hdr;
     char **a = argv;
+
+    backend_set_not_dumpable();
 
     if (argc < 2)
 	usage();

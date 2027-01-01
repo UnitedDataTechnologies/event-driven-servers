@@ -676,6 +676,7 @@ class RadiusLogRewriteError(DaemonTestCase):
 class LogRewrite(DaemonTestCase):
     """A log rewrite applies also to a value with bytes that are not UTF-8, and never writes the line without it."""
 
+    UNTERMINATED = ("masked_eol",)
     CONFIG = Stub.module(childs=(1, 1)) + """
 	debug redirect = "$tmp/report.log"
 	debug = 1

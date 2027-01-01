@@ -153,8 +153,6 @@ static int eap_collect(tac_session *session, u_char **eap, size_t *eap_len)
 	return 1;		/* EAP-Start */
 
     *eap = mem_alloc(session->mem, total);
-    if (!*eap)
-	return 0;
 
     p = RADIUS_DATA(rd->pak_in);
     while (p + 2 <= e) {
@@ -897,9 +895,14 @@ static char *eap_copy_identity(const u_char *data, size_t len, int lowercase)
  */
 static char *eap_cert_cn(tac_session *session, X509 *cert)
 {
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+    /* OpenSSL 1.1 X509_NAME_get_index_by_NID() takes a non-const name. */
     X509_NAME *subject;
-    X509_NAME_ENTRY *entry;
-    ASN1_STRING *data;
+#else
+    const X509_NAME *subject;
+#endif
+    const X509_NAME_ENTRY *entry;
+    const ASN1_STRING *data;
     unsigned char *utf8 = NULL;
     char *identity;
     int idx, utf8_len;
@@ -959,8 +962,12 @@ static char *eap_cert_san(X509 *cert, int *found)
 	if (gn->type != GEN_DNS)
 	    continue;
 	*found = 1;
-	identity = eap_copy_identity(ASN1_STRING_get0_data(gn->d.dNSName),
-				     (size_t) ASN1_STRING_length(gn->d.dNSName), 1);
+#if OPENSSL_VERSION_NUMBER < 0x40100000
+	size_t len = (size_t) ASN1_STRING_length(gn->d.dNSName);
+#else
+	size_t len = ASN1_STRING_get_length(gn->d.dNSName);
+#endif
+	identity = eap_copy_identity(ASN1_STRING_get0_data(gn->d.dNSName), len, 1);
 	break;
     }
 
@@ -1245,12 +1252,6 @@ static void eap_identity_authorize(tac_session *session, struct eap_session *es,
 
     session->eap.identity_len = strlen(session->eap.identity);
     str_set(&session->username, mem_strdup(session->mem, session->eap.identity), 0);
-    if (!session->username.txt) {
-	report(session, LOG_ERR, ~0, "EAP: out of memory storing client identity");
-	es->flags |= EAP_F_FAILED;
-	eap_send_failure(session, es, identifier);
-	return;
-    }
 
     es->flags |= EAP_F_AUTHZ_PENDING;
 
@@ -1429,11 +1430,6 @@ static void eap_send_request(tac_session *session, struct eap_session *es,
     }
 
     pkt = mem_alloc(session->mem, len);
-    if (!pkt) {
-	/* The peer's response identifier keys the reply cache. */
-	eap_send_failure(session, es, es->client_identifier);
-	return;
-    }
 
     struct eap_hdr hdr = { EAP_CODE_REQUEST, identifier, htons((u_short) len) };
     memcpy(pkt, &hdr, sizeof(hdr));
@@ -1787,11 +1783,6 @@ static int eap_tls_send_fragment(tac_session *session, struct eap_session *es)
     len = fixed + chunk;
 
     pkt = mem_alloc(session->mem, len);
-    if (!pkt) {
-	/* The peer's response identifier keys the reply cache. */
-	eap_send_failure(session, es, es->client_identifier);
-	return -1;
-    }
 
     struct eap_hdr eap_hdr = { EAP_CODE_REQUEST, identifier, htons((u_short) len) };
     memcpy(pkt, &eap_hdr, sizeof(eap_hdr));
@@ -1874,11 +1865,9 @@ static void eap_tls_fail(tac_session *session, struct eap_session *es, const cha
 	char code[24];
 	if (!session->tls_data)
 	    session->tls_data = mem_alloc(session->mem, sizeof(struct tls_data));
-	if (session->tls_data) {
-	    snprintf(code, sizeof(code), "%ld", v);
-	    str_set(&session->tls_data->tls_peer_cert_verify_code, mem_strdup(session->mem, code), 0);
-	    str_set(&session->tls_data->tls_peer_cert_verify, mem_strdup(session->mem, (char *) X509_verify_cert_error_string(v)), 0);
-	}
+	snprintf(code, sizeof(code), "%ld", v);
+	str_set(&session->tls_data->tls_peer_cert_verify_code, mem_strdup(session->mem, code), 0);
+	str_set(&session->tls_data->tls_peer_cert_verify, mem_strdup(session->mem, (char *) X509_verify_cert_error_string(v)), 0);
     }
     eap_report_reject(session, "TLS handshake");
 
@@ -2894,10 +2883,6 @@ void eap_radius_request(tac_session *session)
 	    return;
 	}
 	str_set(&session->username, mem_strdup(session->mem, es->identity.txt), es->identity.len);
-	if (!session->username.txt) {
-	    eap_send_failure(session, es, identifier);
-	    return;
-	}
 	session->eap.identity = session->username.txt;
 	session->eap.identity_len = session->username.len;
 	memcpy(session->eap.state, es->state, es->state_len);
@@ -3237,6 +3222,9 @@ SSL_CTX *eap_ssl_init(tac_realm *r)
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
     SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION |
 			     SSL_OP_NO_COMPRESSION);
+#ifdef SSL_OP_CLEANSE_PLAINTEXT
+    SSL_CTX_set_options(ctx, SSL_OP_CLEANSE_PLAINTEXT);	// as the transport contexts in config.c:ssl_init()
+#endif
 
     /* Require the clientAuth EKU on peer certificates. */
     SSL_CTX_set_purpose(ctx, X509_PURPOSE_SSL_CLIENT);

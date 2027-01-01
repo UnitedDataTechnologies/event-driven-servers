@@ -209,7 +209,8 @@ class MalformedAnswer(DaemonTestCase):
         d = self.start("external", "plain", "nul", options="\n\t\tscript in { set $$RESULT = ERR }")
         with d.connect() as c:
             self.assertEqual(c.pap("alice", "pw").status_name, "FAIL")
-        r = d.connect(source="127.0.10.1").author("alice", ["service=shell", "cmd="], authen_method=5)
+        with d.connect(source="127.0.10.1") as c:
+            r = c.author("alice", ["service=shell", "cmd="], authen_method=5)
         self.assertEqual(r.status_name, "FAIL")
 
     def stale_serial(self, module, mode, options="", check=True):
@@ -1111,7 +1112,7 @@ class RemoteCanceled(ExternalRequests):
                     self.gone_answered.set()
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
                 self.peer_users.append(av.get(b"4", b"").decode())
@@ -1503,7 +1504,7 @@ class MalformedRemoteAnswer(DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 if bf:
                     data = bf.decrypt(data)
@@ -1683,7 +1684,7 @@ class RemoteSocketPort(DaemonTestCase):
             while not stop.is_set():
                 try:
                     data, addr = sock.recvfrom(65536)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
                 sources.append(addr)
                 av = dict(line.split(b" ", 1) for line in data.split(b"\n") if b" " in line)
@@ -1883,7 +1884,7 @@ class BlowfishSizeLimit(DaemonTestCase):
             while not stop.is_set():
                 try:
                     sizes.append(len(self.sock.recv(0x20000)))
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
 
         self.sock.settimeout(0.2)
@@ -1914,7 +1915,7 @@ class BlowfishSizeLimit(DaemonTestCase):
                 try:
                     data, addr = self.sock.recvfrom(0x20000)
                     senders[addr] = len(data)
-                except socket.timeout:  # noqa: UP041  Required on Python 3.8 and 3.9.
+                except TimeoutError:
                     continue
 
         self.sock.settimeout(0.2)

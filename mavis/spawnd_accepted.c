@@ -173,6 +173,19 @@ struct udp_queue {
     struct scm_data_udp sd_udp; // must be last
 };
 
+// The data of the listener ctx for a worker: with each connection (SCM_ACCEPT), and at the start of the worker (SCM_LISTENER)
+void spawnd_listener_data(struct spawnd_context *ctx, enum scm_token type, struct scm_data_accept *sd)
+{
+    memset(sd, 0, sizeof(struct scm_data_accept));
+    sd->type = type;
+    sd->flags = ctx->sd_flags;
+    sd->tls_versions = (ctx->socktype == SOCK_DGRAM) ? ctx->dtls_versions : ctx->tls_versions;
+    sd->aaa_protocol = ctx->aaa_protocol;
+    memcpy(sd->realm, ctx->tag, SCM_REALM_SIZE);
+    sd->socktype = ctx->socktype;
+    sd->protocol = ctx->protocol;
+}
+
 static int listener_index(struct spawnd_context *ctx)
 {
     for (int i = 0; i < spawnd_data.listeners_max; i++)
@@ -380,7 +393,7 @@ void spawnd_accepted_next(struct spawnd_context *ctx)
 // The kernel can give a datagram of another client to the reply socket after spawnd read it; the worker gives it back.
 void spawnd_udp_return(struct scm_data_udpreturn *r)
 {
-    if (r->listener < 0 || r->listener >= spawnd_data.listeners_max || r->data_len < 1 || r->data_len > SCM_UDP_DATA_MAX
+    if (spawnd_data.listeners_closed || r->listener < 0 || r->listener >= spawnd_data.listeners_max || r->data_len < 1 || r->data_len > SCM_UDP_DATA_MAX
 	|| r->remote.sa.sa_family != r->local.sa.sa_family)
 	return;
     struct spawnd_context *ctx = spawnd_data.listener_arr[r->listener];
@@ -396,6 +409,8 @@ void spawnd_udp_return(struct scm_data_udpreturn *r)
 // can add a user itself (SCM_UDPUSER), so the count can be above the limit.
 void spawnd_users_limit(void)
 {
+    if (spawnd_data.listeners_closed)
+	return;
     if (common_data.users_cur < common_data.users_max_total) {
 	set_proctitle(ACCEPT);
 	return;
@@ -423,6 +438,22 @@ void spawnd_users_limit(void)
 	break;
     default:
 	;
+    }
+}
+
+void spawnd_close_listeners(void)
+{
+    spawnd_data.listeners_closed = 1;
+    for (int i = 0; i < spawnd_data.listeners_max; i++) {
+	struct spawnd_context *ctx = spawnd_data.listener_arr[i];
+	io_sched_drop(common_data.io, ctx);	// spawnd_accepted() for the UDP queue, spawnd_bind_listener() for a retry
+	free_udp_queue(&ctx->udp_queue_start);
+	ctx->udp_queue_tail = &ctx->udp_queue_start;
+	ctx->udp_queue_len = 0;
+	if (ctx->fn > -1) {
+	    io_close(common_data.io, ctx->fn);
+	    ctx->fn = -1;
+	}
     }
 }
 
@@ -577,12 +608,7 @@ void spawnd_accepted(struct spawnd_context *ctx, int cur __attribute__((unused))
 #endif
 
 	sd = alloca(sizeof(struct scm_data_accept));
-	sd->type = SCM_ACCEPT;
-	sd->flags = ctx->sd_flags;
-	sd->tls_versions = ctx->tls_versions;
-	sd->aaa_protocol = ctx->aaa_protocol;
-	sd->protocol = ctx->protocol;
-	memcpy(sd->realm, ctx->tag, SCM_REALM_SIZE);
+	spawnd_listener_data(ctx, SCM_ACCEPT, sd);
     }
 
     /* Server selection algorithm */

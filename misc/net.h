@@ -248,6 +248,7 @@ int su_nameinfo(sockaddr_union *, char *, size_t, char *, size_t, int);
 
 int su_bind(int, sockaddr_union *);
 int su_socket(int, int, int);
+int socket_vrf(int, char *, size_t);
 
 #define su_connect(A,B) connect(A,B.sa,su_len(B))
 

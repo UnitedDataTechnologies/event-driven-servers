@@ -692,15 +692,17 @@ static int aaa_authc_radius(struct aaa *aaa, char *user, char *remoteaddr, char 
 
 	u_char ima[16];
 	u_char *t = RADIUS_DATA(ipkt);
+	u_char *rma = NULL;
 	int ma_found = 0;
 	while (t < (u_char *) ipkt + ipkt_len) {
 	    if (*t == RADIUS_A_MESSAGE_AUTHENTICATOR) {
-		if (*(t + 1) == 18 && t + *(t + 1) > (u_char *) ipkt + ipkt_len)
+		// RFC 3579 3.2: one Message-Authenticator, with length 18
+		if (ma_found || t + 18 > (u_char *) ipkt + ipkt_len || *(t + 1) != 18)
 		    return -1;
 		memcpy(ima, t + 2, 16);
 		memset(t + 2, 0, 16);
+		rma = t;
 		ma_found = 1;
-		break;
 	    }
 	    t++;
 	    if (t >= (u_char *) ipkt + ipkt_len)
@@ -717,7 +719,7 @@ static int aaa_authc_radius(struct aaa *aaa, char *user, char *remoteaddr, char 
 	HMAC(EVP_md5(), aaa->conn->key, strlen(aaa->conn->key), (u_char *) ipkt, ipkt_len, cma, &ma_len);
 	if (CRYPTO_memcmp(ima, cma, 16))
 	    return -1;
-	memcpy(t + 2, ima, 16);
+	memcpy(rma + 2, ima, 16);
     }
     if (ipkt->code == RADIUS_CODE_ACCESS_ACCEPT) {
 	u_char *data = RADIUS_DATA(ipkt);
@@ -843,15 +845,17 @@ static int aaa_acct_radius(struct aaa *aaa, char *user, char *remoteaddr, char *
 
 	u_char ima[16];
 	u_char *t = RADIUS_DATA(ipkt);
+	u_char *rma = NULL;
 	int ma_found = 0;
 	while (t < (u_char *) ipkt + ipkt_len) {
 	    if (*t == RADIUS_A_MESSAGE_AUTHENTICATOR) {
-		if (*(t + 1) == 18 && t + *(t + 1) > (u_char *) ipkt + ipkt_len)
+		// RFC 3579 3.2: one Message-Authenticator, with length 18
+		if (ma_found || t + 18 > (u_char *) ipkt + ipkt_len || *(t + 1) != 18)
 		    return -1;
 		memcpy(ima, t + 2, 16);
 		memset(t + 2, 0, 16);
+		rma = t;
 		ma_found = 1;
-		break;
 	    }
 	    t++;
 	    if (t >= (u_char *) ipkt + ipkt_len)
@@ -867,7 +871,7 @@ static int aaa_acct_radius(struct aaa *aaa, char *user, char *remoteaddr, char *
 	    HMAC(EVP_md5(), aaa->conn->key, strlen(aaa->conn->key), (u_char *) ipkt, ipkt_len, cma, &ma_len);
 	    if (CRYPTO_memcmp(ima, cma, 16))
 		return -1;
-	    memcpy(t + 2, ima, 16);
+	    memcpy(rma + 2, ima, 16);
 	}
     }
     if (ipkt->code == RADIUS_CODE_ACCOUNTING_RESPONSE) {

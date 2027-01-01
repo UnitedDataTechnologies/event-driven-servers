@@ -13,6 +13,8 @@ static const char rcsid[] __attribute__((used)) = "$Id$";
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sysexits.h>
 #include <signal.h>
@@ -26,6 +28,7 @@ static const char rcsid[] __attribute__((used)) = "$Id$";
 #include "misc/memops.h"
 #include "mavis/log.h"
 #include "misc/sig_segv.h"
+#include "mavis/mavis.h"
 #include "misc/version.h"
 #ifdef HAVE_EXECINFO_H
 #include <execinfo.h>
@@ -139,17 +142,66 @@ void catchsegv(int sig __attribute__((unused)))
     exit(EX_UNAVAILABLE);
 }
 
+// no core file and no debugger access by other processes of the user (Linux only): memory holds passwords and keys
+int set_not_dumpable(void)
+{
+#ifdef PR_SET_DUMPABLE
+    return prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+#else
+    return 0;
+#endif
+}
+
+// the environment of a MAVIS back-end (environ if env is NULL), without earlier values of MAVIS_NODUMP_ENV; free() it
+char **backend_env(char **env, char *coredump_dir)
+{
+    extern char **environ;
+    size_t n = 0, len = strlen(MAVIS_NODUMP_ENV "=");
+
+    if (!env)
+	env = environ;
+    while (env[n])
+	n++;
+    char **e = Xcalloc(n + 2, sizeof(char *));
+    n = 0;
+    for (char **p = env; *p; p++)
+	if (strncmp(*p, MAVIS_NODUMP_ENV "=", len))
+	    e[n++] = *p;
+    if (!coredump_dir)
+	e[n] = MAVIS_NODUMP_ENV "=1";
+    return e;
+}
+
+// in the child of a MAVIS back-end, with env from backend_env(); returns only if execve() fails
+void child_exec_backend(char *path, char **argv, char **env, char *coredump_dir)
+{
+    struct rlimit rlim = { 0, 0 };
+
+    if (!coredump_dir && setrlimit(RLIMIT_CORE, &rlim)) {
+	static const char msg[] = "setrlimit (RLIMIT_CORE) failed\n";	// write(): async-signal-safe
+	UNUSED_RESULT(write(2, msg, sizeof(msg) - 1));
+	_exit(EX_OSERR);
+    }
+    execve(path, argv, env);
+}
+
+// at the start of a MAVIS back-end: execve() set the dumpable flag again
+void backend_set_not_dumpable(void)
+{
+    if (getenv(MAVIS_NODUMP_ENV) && set_not_dumpable()) {
+	fprintf(stderr, "prctl (PR_SET_DUMPABLE): %s\n", strerror(errno));
+	exit(EX_OSERR);
+    }
+}
+
 void setup_sig_segv(char *coredump_dir, char *gcore_cmd, char *debug_cmd)
 {
     struct sigaction sa;
 
     if (coredump_dir)
 	coredumpdir = Xstrdup(coredump_dir);
-#ifdef PR_SET_DUMPABLE
-    // no core file and no debugger access by other processes of the user: memory holds passwords and keys
-    else if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0))
+    else if (set_not_dumpable())
 	logerr("prctl(PR_SET_DUMPABLE) (%s:%d)", __FILE__, __LINE__);
-#endif
     if (gcore_cmd)
 	gcorecmd = Xstrdup(gcore_cmd);
     if (debug_cmd)

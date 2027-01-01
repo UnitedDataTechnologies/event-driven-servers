@@ -517,7 +517,7 @@ static void getsym(struct sym *sym)
 	    sym->code = S_eof;
 	    return;
 	case '\n':
-	    sym->line++;
+	    sym->line += !sym->line_fixed;
 	case '\r':
 	case '\t':
 	case ' ':
@@ -596,13 +596,13 @@ static void getsym(struct sym *sym)
 		if (*sym->ch == (char) EOF)
 		    parse_error(sym, "EOF unexpected");
 		if (*sym->ch == '\n')
-		    sym->line++;
+		    sym->line += !sym->line_fixed;
 		if (!sym->noescape && *sym->ch == '\\') {
 		    char scc, sc = 0;
 		    sym_getchar(sym);
 		    scc = *sym->ch;
 		    if (scc == '\n')
-			sym->line++;
+			sym->line += !sym->line_fixed;
 		    sym_getchar(sym);
 		    switch (scc) {
 		    case 'a':
@@ -1841,7 +1841,7 @@ void add_token_to_alias(struct token_list **p, struct sym *sym)
     size_t len = strlen(sym->buf) + 1;
     size_t flen = sym->filename ? strlen(sym->filename) + 1 : 0;
     size_t size = sizeof(struct token_list) + len + flen;
-    struct token_list *n = calloc(1, size);
+    struct token_list *n = mem_alloc_nodump(size);	// a token can be a secret; zeroed, never freed
     n->code = sym->code;
     memcpy(n->buf, sym->buf, len);
     n->line = sym->line;
@@ -1856,14 +1856,9 @@ static int compare_alias(const void *a, const void *b)
     return strcmp(((struct alias *) a)->name, ((struct alias *) b)->name);
 }
 
+// the tokens stay: add_token_to_alias() takes them from memory that is never freed
 static void free_alias(void *p)
 {
-    struct token_list *n = ((struct alias *) p)->list;
-    while (n) {
-	struct token_list *m = n->next;
-	free(n);
-	n = m;
-    }
     free(p);
 }
 
@@ -2058,8 +2053,19 @@ void common_usage(void)
 
 struct mavis_cond *mavis_cond_add(struct mavis_cond *a, mem_t *mem, struct mavis_cond *b)
 {
-    if (a->m.n && !(a->m.n & 7))
-	a = mem_realloc(mem, a, sizeof(struct mavis_cond) + a->m.n * sizeof(struct mavis_cond *));
+    int room = (int) (sizeof(a->m.e) / sizeof(a->m.e[0]));
+    // a full list doubles its room: at room, 2 * room, 4 * room, ... conditions
+    if (a->m.n >= room && !(a->m.n & (a->m.n - 1))) {
+	size_t used = sizeof(struct mavis_cond) + (a->m.n - room) * sizeof(struct mavis_cond *);
+	size_t len = used + a->m.n * sizeof(struct mavis_cond *);
+	if (mem) {
+	    // mem_realloc() searches all the memory of mem; the old room stays in mem until mem goes
+	    struct mavis_cond *n = mem_alloc(mem, len);
+	    memcpy(n, a, used);
+	    a = n;
+	} else
+	    a = Xrealloc(a, len);
+    }
 
     a->m.e[a->m.n] = b;
     a->m.n++;
@@ -2074,13 +2080,14 @@ struct mavis_cond *mavis_cond_new(struct sym *sym, mem_t *mem, enum token type)
     return m;
 }
 
-// A parser for text that parent read: it has the restrictions of parent, and
+// A parser for text that parent read, which all is at filename and line: it has the restrictions of parent, and
 // parse_error() frees it and goes on with the error handling of parent.
-static struct sym *sym_child_new(struct sym *parent, char *in, size_t len)
+static struct sym *sym_child_new(struct sym *parent, char *in, size_t len, char *filename, u_int line)
 {
     struct sym *sym = Xcalloc(1, sizeof(struct sym));
-    sym->filename = Xstrdup(parent->filename);
-    sym->line = parent->line;
+    sym->filename = Xstrdup(filename);
+    sym->line = line;
+    sym->line_fixed = 1;
     sym->in = sym->tin = Xcalloc(1, len + 1);
     memcpy(sym->in, in, len);
     sym->len = sym->tlen = (int) len;
@@ -2332,6 +2339,11 @@ int sym_normalize_cond_start(struct sym *sym, struct sym **mysym)
 	enum token prev = S_unknown;
 #define EC_MAX 1024
 	int e[EC_MAX], ec = 0;
+	// the place of the '(': an include can end before the ')' and free sym->filename
+	size_t filename_size = strlen(sym->filename) + 1;
+	char filename[filename_size];
+	memcpy(filename, sym->filename, filename_size);
+	u_int line = sym->line;
 
 	sym_get(sym);		// S_leftbra
 
@@ -2420,7 +2432,8 @@ int sym_normalize_cond_start(struct sym *sym, struct sym **mysym)
 	    prev = sym->code;
 	    *b++ = ' ';
 
-	    ptrdiff_t raw_len = sym->tin - 1 - sym->raw;
+	    // the token ends where the character after it starts; at the end of the text no character follows
+	    ptrdiff_t raw_len = (*sym->ch == CHAREOF ? sym->tin : sym->start) - sym->raw;
 	    if (raw_len > be - b)
 		parse_error(sym, "Condition too long.");
 	    if (raw_len > 0) {
@@ -2431,7 +2444,7 @@ int sym_normalize_cond_start(struct sym *sym, struct sym **mysym)
 	    sym->flag_parse_pcre = 0;
 	}
 
-	*mysym = sym_child_new(sym, buf, b - buf);
+	*mysym = sym_child_new(sym, buf, b - buf, filename, line);
 	return -1;
     }
     return 0;
@@ -2455,17 +2468,22 @@ static struct mavis_cond *mavis_cond_parse_r(struct sym *sym, mem_t *mem, int de
     if (depth > COND_DEPTH_MAX)
 	parse_error(sym, "Condition nested too deeply.");
     switch (sym->code) {
-    case S_leftbra:
-	sym_get(sym);
-	m = mavis_cond_add(mavis_cond_new(sym, mem, S_or), mem, mavis_cond_parse_r(sym, mem, depth + 1));
-	if (sym->code == S_and)
-	    m->type = S_and;
-	while (sym->code == S_and || sym->code == S_or) {
+    case S_leftbra:{
 	    sym_get(sym);
-	    m = mavis_cond_add(m, mem, mavis_cond_parse_r(sym, mem, depth + 1));
+	    u_int line = sym->line;
+	    m = mavis_cond_parse_r(sym, mem, depth + 1);
+	    // one condition in brackets is that condition: no list
+	    if (sym->code == S_and || sym->code == S_or) {
+		m = mavis_cond_add(mavis_cond_new(sym, mem, sym->code), mem, m);
+		m->line = line;
+	    }
+	    while (sym->code == S_and || sym->code == S_or) {
+		sym_get(sym);
+		m = mavis_cond_add(m, mem, mavis_cond_parse_r(sym, mem, depth + 1));
+	    }
+	    parse(sym, S_rightbra);
+	    return m;
 	}
-	parse(sym, S_rightbra);
-	return m;
     case S_exclmark:
 	sym_get(sym);
 	m = mavis_cond_add(mavis_cond_new(sym, mem, S_exclmark), mem, mavis_cond_parse_r(sym, mem, depth + 1));
@@ -2562,28 +2580,12 @@ static struct mavis_cond *mavis_cond_parse_r(struct sym *sym, mem_t *mem, int de
     }
 }
 
-void mavis_cond_optimize(struct mavis_cond **m, mem_t *mem)
-{
-    struct mavis_cond *p;
-    while (*m && ((*m)->type == S_or || (*m)->type == S_and)
-	   && (*m)->m.n == 1) {
-	p = *m;
-	*m = (*m)->m.e[0];
-	mem_free(mem, &p);
-    }
-    if (*m)
-	for (int i = 0; i < (*m)->m.n; i++)
-	    if ((*m)->type == S_or || (*m)->type == S_and || (*m)->type == S_exclmark)
-		mavis_cond_optimize(&(*m)->m.e[i], mem);
-}
-
 struct mavis_cond *mavis_cond_parse(struct sym *sym, mem_t *mem)
 {
     struct sym *cond_sym = NULL;
     if (sym_normalize_cond_start(sym, &cond_sym)) {
 	struct mavis_cond *m = mavis_cond_parse_r(cond_sym, mem, 0);
 	sym_child_free(cond_sym);
-	mavis_cond_optimize(&m, mem);
 	return m;
     }
     return mavis_cond_parse_r(sym, mem, 0);
@@ -2736,9 +2738,11 @@ static void mavis_cond_drop(struct mavis_cond **m)
     *m = NULL;
 }
 
+// a loop over the list, not a recursion: the list can be long
 void mavis_script_drop(struct mavis_action **m)
 {
-    if (*m) {
+    while (*m) {
+	struct mavis_action *n = (*m)->n;
 	switch ((*m)->code) {
 	case S_if:
 	    mavis_cond_drop(&(*m)->a.c);
@@ -2752,10 +2756,8 @@ void mavis_script_drop(struct mavis_action **m)
 	    free((*m)->b.v);
 	default:;
 	}
-	if ((*m)->n)
-	    mavis_script_drop(&(*m)->n);
 	free(*m);
-	*m = NULL;
+	*m = n;
     }
 }
 
@@ -2769,6 +2771,8 @@ static enum token mavis_script_eval_r(mavis_ctx *mcx, av_ctx *ac, struct mavis_a
 {
     enum token r;
 
+    // a loop over the list, not a recursion: the list can be long
+  next:
     if (!m)
 	return S_unknown;
 
@@ -2915,7 +2919,8 @@ static enum token mavis_script_eval_r(mavis_ctx *mcx, av_ctx *ac, struct mavis_a
     default:
 	return S_unknown;
     }
-    return m->n ? mavis_script_eval_r(mcx, ac, m->n) : S_unknown;
+    m = m->n;
+    goto next;
 }
 
 struct mavis_action *mavis_action_new(struct sym *sym, mem_t *mem)
@@ -2928,7 +2933,10 @@ struct mavis_action *mavis_action_new(struct sym *sym, mem_t *mem)
     return m;
 }
 
-static struct mavis_action *mavis_script_parse_r(mavis_ctx *mcx, mem_t *mem, struct sym *sym, int section)
+static struct mavis_action **mavis_script_parse_r(mavis_ctx *, mem_t *, struct sym *, struct mavis_action **, int, int);
+
+// one statement at *tail; a block in braces gives its statements, maybe none; returns the new end of the list
+static struct mavis_action **mavis_script_statement_parse(mavis_ctx *mcx, mem_t *mem, struct sym *sym, struct mavis_action **tail, int depth)
 {
     struct mavis_action *m = NULL;
 
@@ -2936,12 +2944,12 @@ static struct mavis_action *mavis_script_parse_r(mavis_ctx *mcx, mem_t *mem, str
     case S_eof:
 	parse_error(sym, "EOF unexpected");
     case S_closebra:
-	return NULL;
+	return tail;
     case S_openbra:
 	sym_get(sym);
-	m = mavis_script_parse_r(mcx, mem, sym, 1);
+	tail = mavis_script_parse_r(mcx, mem, sym, tail, 1, depth + 1);
 	parse(sym, S_closebra);
-	break;
+	return tail;
     case S_return:
     case S_continue:
     case S_skip:
@@ -2975,18 +2983,28 @@ static struct mavis_action *mavis_script_parse_r(mavis_ctx *mcx, mem_t *mem, str
 #ifdef MAVIS_COND_DUMP
 	mavis_cond_dump(m->a.c);
 #endif
-	m->b.a = mavis_script_parse_r(mcx, mem, sym, 0);
+	mavis_script_parse_r(mcx, mem, sym, &m->b.a, 0, depth + 1);
 	if (sym->code == S_else) {
 	    sym_get(sym);
-	    m->c.a = mavis_script_parse_r(mcx, mem, sym, 0);
+	    mavis_script_parse_r(mcx, mem, sym, &m->c.a, 0, depth + 1);
 	}
 	break;
     default:
 	parse_error_expect(sym, S_if, S_unset, S_set, S_skip, S_toupper, S_tolower, S_return, S_continue, S_openbra, S_unknown);
     }
-    if (section && sym->code != S_closebra && sym->code != S_eof)
-	m->n = mavis_script_parse_r(mcx, mem, sym, section);
-    return m;
+    *tail = m;
+    return &m->n;
+}
+
+// a section is a list of statements, else one statement; a loop, not a recursion: the list can be long
+static struct mavis_action **mavis_script_parse_r(mavis_ctx *mcx, mem_t *mem, struct sym *sym, struct mavis_action **tail, int section, int depth)
+{
+    if (depth > NEST_DEPTH_MAX)
+	parse_error(sym, "Script blocks nested too deeply.");
+    do
+	tail = mavis_script_statement_parse(mcx, mem, sym, tail, depth);
+    while (section && sym->code != S_closebra && sym->code != S_eof);
+    return tail;
 }
 
 void mavis_script_parse(mavis_ctx *mcx, mem_t *mem, struct sym *sym)
@@ -3017,7 +3035,7 @@ void mavis_script_parse(mavis_ctx *mcx, mem_t *mem, struct sym *sym)
     if (sym->code == S_equal)
 	sym_get(sym);
     parse(sym, S_openbra);
-    *m = mavis_script_parse_r(mcx, mem, sym, 1);
+    mavis_script_parse_r(mcx, mem, sym, m, 1, 0);
 
     parse(sym, S_closebra);
 }
@@ -3186,7 +3204,7 @@ static __inline__ int check_cron(struct mavis_tm *tm, struct tm *loc)
 
 int eval_timespec(struct mavis_timespec *ts, char **s)
 {
-    if (ts->valid_until < (time_t) io_now.tv_sec) {
+    if (ts->valid_until <= (time_t) io_now.tv_sec) {	// valid_until is the first second of the next minute
 	time_t dummy = (time_t) io_now.tv_sec;
 	struct tm *loc = localtime(&dummy);
 

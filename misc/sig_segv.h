@@ -8,4 +8,8 @@
 #ifndef __SIG_SEGV__
 #define __SIG_SEGV__
 void setup_sig_segv(char *, char *, char *);
+int set_not_dumpable(void);
+char **backend_env(char **, char *);
+void child_exec_backend(char *, char **, char **, char *);
+void backend_set_not_dumpable(void);
 #endif				/* __SIG_SEGV__ */

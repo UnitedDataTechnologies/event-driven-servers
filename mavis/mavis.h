@@ -224,7 +224,7 @@ struct av_ctx {
 typedef struct mavis_ctx mavis_ctx;
 struct sym;
 
-// the file of mavis_private_lock() in process pid; fd -1: not open
+// the file of mavis_private_lock() in process pid; a negative fd: not open
 struct mavis_lock_file {
     int fd;
     pid_t pid;
@@ -292,13 +292,14 @@ int mavis_send_answer(mavis_ctx *, av_ctx **);
 int mavis_av_refuse_incomplete(av_ctx *);
 // last char ** of mavis_private_*(): a failed check puts an allocated message there; the caller logs it after the restore of its ids
 // (syslog() can block), then frees it
-// a descriptor of path: a directory of the effective uid that no other user can write to, else -1; creates a missing one (mode 0700)
+// a descriptor of path: a directory of the effective uid that no other user can write to, else a negative value; creates a
+// missing one (mode 0700)
 int mavis_private_dir(char *, char *, char **);
 // for the files "<2 characters>/<name>" (path) below directory descriptor at: the checks of mavis_private_dir() also for the
 // subdirectory and the file; a missing one gives -1 without a message; messages show dir/path
-// 0 if the subdirectory passes, create: make a missing one (mode 0700)
+// 0 if the subdirectory passes, create: make a missing one (mode 0700); -1 if the check fails, -2 after an error
 int mavis_private_subdir(char *, char *, int, char *, int, char **);
-// a descriptor of the file for reading, else -1
+// a descriptor of the file for reading; -1 if it is missing or a check fails, -2 after an error (for example EMFILE)
 int mavis_private_file(char *, char *, int, char *, char **);
 // 0 if the module can make a file in directory descriptor at; -1 with a message
 int mavis_private_probe(char *, char *, int, char **);
@@ -388,6 +389,7 @@ struct sym {
     u_int quoted:1;
     u_int noescape:1;
     u_int nowarn:1;
+    u_int line_fixed:1;		/* newlines do not count: the parser of a condition, see sym_normalize_cond_start() */
     char ch[4];			/* current parse character */
     char chlen;			/* current parse character length */
     enum token code;		/* parser output */
@@ -603,8 +605,6 @@ struct mavis_cond *mavis_cond_new(struct sym *, mem_t *, enum token);
 struct mavis_cond *mavis_cond_add(struct mavis_cond *a, mem_t *, struct mavis_cond *);
 struct mavis_action *mavis_action_new(struct sym *sym, mem_t *);
 
-void mavis_cond_optimize(struct mavis_cond **, mem_t *);
-
 int cfg_open_and_read(char *, char **, int *);
 int cfg_close(char *, char *, int);
 
@@ -628,6 +628,9 @@ void mavis_set_tacng(char *(*fun)(const char *, const char *), void (*not_decryp
 void mavis_setenv_parse(struct sym *sym, struct mavis_setenv **in, int *count);
 void mavis_setenv_init(char ***env, struct mavis_setenv *in, int count);
 void mavis_setenv_free(struct mavis_setenv *in, int count);
+
+/* set by the external modules without "coredump directory": the back-end clears its dumpable flag */
+#define MAVIS_NODUMP_ENV "MAVIS_NODUMP"
 
 #define MAVIS_EXT_MAGIC_V1 0x4d610001
 struct mavis_ext_hdr_v1 {
